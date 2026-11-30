@@ -5324,12 +5324,17 @@ export default function PBKWarehouseSystem() {
   const kpiContentRef = React.useRef(null);
   const [kpiReportLoading, setKpiReportLoading] = useState(false); // AI 월간 보고서 (새 탭) 생성 중
   const [kpiYearLoading, setKpiYearLoading] = useState(false);     // AI 연간 보고서 (새 탭) 생성 중
-  const [weeklyReportLoading, setWeeklyReportLoading] = useState(false); // 주간 운영 보고서
+  const [weeklyReportLoading, setWeeklyReportLoading] = useState(false); // 주간 보고서
+  const [weeklyWeekOffset, setWeeklyWeekOffset] = useState(0);     // 0 = 이번 주, -1 = 지난주
   // 자재 업무 이슈 기록 (주간 보고서에 포함)
   const [workIssues, setWorkIssues] = useState(() => safeParse(safeStorage.getItem('pbk_work_issues'), []));
   const [showIssueModal, setShowIssueModal] = useState(false);
   // kind: issue(문제 발생) | improve(개선 활동) | ai(AI·시스템 작업)
-  const [newIssue, setNewIssue] = useState({ kind: 'issue', title: '', detail: '', category: '입고', severity: 'normal', status: 'open', action: '' });
+  // 주간 보고서가 쓰는 구분. 사내 서식의 「구분」 칸과 같은 목록이어야 한다.
+  const REPORT_GROUPS = ['납기·품질', '입고', '보관', '불출', '재고', '검사연계', '설비/환경', '개선 활동', 'AI·시스템', '기타'];
+  const REPORT_STATES = ['진행중', '완료', '예정', '보류', '운영중', '승인요청'];
+  const BLANK_ISSUE = { kind: 'issue', title: '', sublabel: '', detail: '', category: '입고', group: '', severity: 'normal', status: 'open', state: '진행중', action: '', next: '', block: '' };
+  const [newIssue, setNewIssue] = useState(BLANK_ISSUE);
   const [pdfExporting, setPdfExporting] = useState(false);
   const [showKpiUploadGuide, setShowKpiUploadGuide] = useState(false);
 
@@ -9620,11 +9625,21 @@ ${tableRows}</tbody>
   // 12개월 추이 SVG 차트 (bar/line 혼합, 목표선 지원)
   // 보고서 공통 스타일 — Promega 브랜드 컬러 기반 에디토리얼 레이아웃
   // (월간·주간 보고서가 공유. 여백 넓게, 숫자 크게, 색은 네이비+골드로 절제)
+  // 작성자 정보 — 보고서 머리/꼬리에 같은 값이 들어간다
+  const REPORT_WHO = {
+    name: 'Jimin Jung',
+    role: 'Material Specialist',
+    mail: 'jimin.jung@promega.com',
+    dept: 'Operations / Material',
+    org:  'Material · Promega Biosystems Korea',
+    file: 'JMJUNG',
+  };
+
   const REPORT_CSS = `
-  :root{--dg:#13294B;--sw:#455DA0;--cs:#199AC2;--sol:#FDB813;--pp:#713A61;
-        --ink:#1a2233;--mute:#8792a8;--line:#e8ecf3;--bg:#f6f8fb;}
+  :root{--dg:#1F4E79;--sw:#2E6DA0;--cs:#199AC2;--sol:#FDB813;--pp:#713A61;
+        --ink:#1a2233;--mute:#8792a8;--line:#e8ecf3;--bg:#f0f2f5;}
   *{box-sizing:border-box;margin:0;padding:0;}
-  body{font-family:'Malgun Gothic','Segoe UI',sans-serif;background:var(--bg);color:var(--ink);
+  body{font-family:'Apple SD Gothic Neo','Malgun Gothic','Segoe UI',sans-serif;background:var(--bg);color:var(--ink);
        font-size:13px;line-height:1.65;-webkit-font-smoothing:antialiased;}
   .page{max-width:1060px;margin:0 auto;background:#fff;min-height:100vh;}
 
@@ -9746,6 +9761,54 @@ ${tableRows}</tbody>
   .printbtn{background:var(--dg);color:#fff;border:none;border-radius:100px;padding:11px 26px;
             font-size:12.5px;font-weight:700;cursor:pointer;letter-spacing:.02em;}
   .printbtn:hover{background:var(--sw);}
+
+  /* ── 사내 서식 (Weekly meeting / Monthly report 공통) ── */
+  .who{text-align:right;font-size:11px;line-height:1.75;color:rgba(255,255,255,.72);}
+  .who b{display:block;color:#fff;font-size:13.5px;font-weight:700;letter-spacing:-.1px;}
+  .metabar{background:#17375E;color:#fff;display:flex;flex-wrap:wrap;font-size:11.5px;}
+  .metabar .mi{padding:8px 20px;border-right:1px solid rgba(255,255,255,.18);}
+  .metabar .mi:last-child{border-right:none;}
+  .metabar .mi span{opacity:.6;display:block;font-size:9px;letter-spacing:.06em;margin-bottom:1px;}
+
+  .ovw{margin-top:30px;}
+  .ovw>summary{list-style:none;cursor:pointer;font-size:14px;font-weight:800;color:var(--dg);
+    border-bottom:2px solid var(--dg);padding-bottom:8px;user-select:none;letter-spacing:-.2px;}
+  .ovw>summary::-webkit-details-marker{display:none;}
+  .ovw:not([open])>summary::before{content:'▶ ';font-size:10px;}
+  .ovw[open]>summary::before{content:'▼ ';font-size:10px;}
+  table.ovt{width:100%;border-collapse:collapse;font-size:11.5px;margin-top:10px;}
+  table.ovt thead th{background:var(--dg);color:#fff;padding:6px 9px;text-align:left;font-weight:600;
+    font-size:10.5px;letter-spacing:0;text-transform:none;border:none;}
+  table.ovt thead th.c{text-align:center;}
+  table.ovt tbody td{padding:5px 9px;border-bottom:1px solid #eef1f6;vertical-align:top;}
+  table.ovt tbody tr:nth-child(even) td{background:#f8fafc;}
+  table.ovt td.c{text-align:center;}
+  table.ovt td.no{color:#aab3c2;font-family:monospace;}
+  table.ovt td.grp{background:#eef3f8 !important;color:var(--dg);font-weight:700;text-align:center;
+    vertical-align:middle;border-right:2px solid var(--dg);white-space:nowrap;}
+  table.ovt tr.ge td{border-bottom:2px solid #c3cedb;}
+  table.ovt tr.ge:last-child td{border-bottom:2px solid var(--dg);}
+
+  table.dt{width:100%;border-collapse:collapse;font-size:12px;}
+  table.dt thead th{background:#eef1f5;color:var(--dg);padding:6px 10px;text-align:left;font-weight:700;
+    border-bottom:2px solid var(--dg);font-size:10.5px;letter-spacing:0;text-transform:none;}
+  table.dt tbody td{padding:8px 10px;border-bottom:1px solid #eef1f6;vertical-align:top;line-height:1.62;}
+  table.dt tbody tr:nth-child(even) td{background:#f8fafc;}
+  table.dt tbody tr:last-child td{border-bottom:2px solid var(--dg);}
+  table.dt td.it{font-weight:700;color:var(--dg);}
+  table.dt td.it em{display:block;font-style:normal;font-weight:400;color:#949db0;font-size:10.5px;margin-top:2px;}
+  table.dt td.st{text-align:center;}
+  table.dt td.nx{color:#4a5468;font-size:11.5px;}
+  table.dt td.nx b{color:var(--dg);font-weight:700;}
+
+  .bd{display:inline-block;padding:2px 9px;border-radius:100px;font-size:10px;font-weight:800;white-space:nowrap;}
+  .bd-done{background:#E2EFDA;color:#375623;} .bd-wip{background:#FFF2CC;color:#7F6000;}
+  .bd-plan{background:#DEEBF7;color:#1F4E79;} .bd-hold{background:#FCE4D6;color:#833C00;}
+  .bd-run{background:#E7E6F7;color:#473A8C;}  .bd-ask{background:#FDE9F0;color:#9B1B52;}
+
+  .foot .btns{display:flex;gap:8px;flex-shrink:0;}
+  .printbtn.ghost{background:#fff;color:var(--dg);border:1.5px solid var(--dg);}
+  .printbtn.ghost:hover{background:#eef3f8;color:var(--dg);}
 
   @media print{
     body{background:#fff;} .page{max-width:100%;} .printbtn{display:none;}
@@ -10428,27 +10491,51 @@ ${show('gr') ? '[GR] GR 취소 그래프에 붙일 코멘트. 전월 대비와 �
     ${x.body}
   </div>`).join('\n  ');
 
+      const fname = `PBK_Monthly_Report_Material_${ym.replace('-', '')}.html`;
       const html = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>자재관리 KPI 월간 보고서 ${ym}</title>
+<title>자재 월간 보고서 ${ym}</title>
 <style>${REPORT_CSS}</style></head><body><div class="page">
 <div class="hd"><div class="hdrow">
   <div>
-    <div class="eyebrow">Promega PBK · Material Management</div>
-    <h1>KPI 월간 보고서<span class="per">${ym}</span></h1>
-    <div class="sub">생성 ${new Date().toLocaleString('ko-KR')}<br>데이터 기준 · Stock ${esc(m.데이터기준.Stock)} / Open PO ${esc(m.데이터기준.OpenPO)}</div>
+    <div class="eyebrow">Monthly Report</div>
+    <h1>자재 월간 보고<span class="per">${ym}</span></h1>
+    <div class="sub">${REPORT_WHO.org}</div>
   </div>
-  ${grade ? `<div class="grade">
-    <span class="gtag"><span class="gdot" style="background:${gradeColor}"></span>${grade}</span>
-    <div class="greason">${esc(gradeReason)}</div>
-  </div>` : ''}
+  <div style="text-align:right;">
+    <div class="who"><b>${REPORT_WHO.name}</b>${REPORT_WHO.role}<br>${REPORT_WHO.mail}</div>
+    ${grade ? `<div class="grade" style="margin-top:14px;flex:none;">
+      <span class="gtag"><span class="gdot" style="background:${gradeColor}"></span>${grade}</span>
+      <div class="greason">${esc(gradeReason)}</div>
+    </div>` : ''}
+  </div>
 </div></div>
+<div class="metabar">
+  <div class="mi"><span>기준월 / Period</span>${ym}</div>
+  <div class="mi"><span>작성일 / Date</span>${ymdStr(new Date()).replace(/-/g, '.')}</div>
+  <div class="mi"><span>부서 / Dept.</span>${REPORT_WHO.dept}</div>
+  <div class="mi"><span>데이터 기준</span>Stock ${esc(m.데이터기준.Stock)} · Open PO ${esc(m.데이터기준.OpenPO)}</div>
+</div>
 <div class="body">
   ${secsHtml}
 </div>
 <div class="foot">
-  <span>수치·그래프 대시보드 자동 집계 · 분석 코멘트 AI(Claude) 작성<br>납품 지연 · 수입검사 현황은 주간 운영 보고서 참조</span>
-  <button class="printbtn" onclick="window.print()">인쇄 / PDF 저장</button>
+  <span>Promega Biosystems Korea · ${REPORT_WHO.dept}<br>수치·그래프 대시보드 자동 집계 · 분석 코멘트 AI(Claude) 작성 · 납품 지연·수입검사는 주간 보고서 참조</span>
+  <span class="btns">
+    <button class="printbtn ghost" onclick="saveHtml()">HTML 저장</button>
+    <button class="printbtn" onclick="window.print()">인쇄 / PDF</button>
+  </span>
 </div>
+<script>
+function saveHtml(){
+  var c = document.documentElement.cloneNode(true);
+  Array.prototype.forEach.call(c.querySelectorAll('script,.btns'), function(n){ n.remove(); });
+  var b = new Blob(['<!DOCTYPE html>\\n' + c.outerHTML], { type:'text/html;charset=utf-8' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(b); a.download = ${JSON.stringify(fname)};
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function(){ URL.revokeObjectURL(a.href); }, 2000);
+}
+</script>
 </div></body></html>`;
 
       w.document.open();
@@ -10680,27 +10767,51 @@ ${show('inv') ? `- 재고조정 구분을 반드시 다룰 것. 실물 차이만
     ${x.body}
   </div>`).join('\n  ');
 
+      const fname = `PBK_Annual_Report_Material_${ry}.html`;
       const html = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>자재관리 KPI 연간 보고서 ${ry}</title>
+<title>자재 연간 보고서 ${ry}</title>
 <style>${REPORT_CSS}</style></head><body><div class="page">
 <div class="hd"><div class="hdrow">
   <div>
-    <div class="eyebrow">Promega PBK · Material Management</div>
-    <h1>KPI 연간 보고서<span class="per">${ry}</span></h1>
-    <div class="sub">생성 ${new Date().toLocaleString('ko-KR')} · 집계 범위 1~${upTo}월<br>데이터 기준 · Stock ${esc(lastUpdated)} / Open PO ${esc(openPOLastUpdated)}</div>
+    <div class="eyebrow">Annual Report</div>
+    <h1>자재 연간 보고<span class="per">${ry}</span></h1>
+    <div class="sub">${REPORT_WHO.org}</div>
   </div>
-  ${grade ? `<div class="grade">
-    <span class="gtag"><span class="gdot" style="background:${gradeColor}"></span>${grade}</span>
-    <div class="greason">${esc(gradeReason)}</div>
-  </div>` : ''}
+  <div style="text-align:right;">
+    <div class="who"><b>${REPORT_WHO.name}</b>${REPORT_WHO.role}<br>${REPORT_WHO.mail}</div>
+    ${grade ? `<div class="grade" style="margin-top:14px;flex:none;">
+      <span class="gtag"><span class="gdot" style="background:${gradeColor}"></span>${grade}</span>
+      <div class="greason">${esc(gradeReason)}</div>
+    </div>` : ''}
+  </div>
 </div></div>
+<div class="metabar">
+  <div class="mi"><span>기준연 / Period</span>${ry} (1~${upTo}월)</div>
+  <div class="mi"><span>작성일 / Date</span>${ymdStr(new Date()).replace(/-/g, '.')}</div>
+  <div class="mi"><span>부서 / Dept.</span>${REPORT_WHO.dept}</div>
+  <div class="mi"><span>데이터 기준</span>Stock ${esc(lastUpdated)} · Open PO ${esc(openPOLastUpdated)}</div>
+</div>
 <div class="body">
   ${secsHtml}
 </div>
 <div class="foot">
-  <span>수치·그래프 대시보드 자동 집계 · 분석 코멘트 AI(Claude) 작성<br>월별 상세는 KPI 월간 보고서 참조</span>
-  <button class="printbtn" onclick="window.print()">인쇄 / PDF 저장</button>
+  <span>Promega Biosystems Korea · ${REPORT_WHO.dept}<br>수치·그래프 대시보드 자동 집계 · 분석 코멘트 AI(Claude) 작성 · 월별 상세는 월간 보고서 참조</span>
+  <span class="btns">
+    <button class="printbtn ghost" onclick="saveHtml()">HTML 저장</button>
+    <button class="printbtn" onclick="window.print()">인쇄 / PDF</button>
+  </span>
 </div>
+<script>
+function saveHtml(){
+  var c = document.documentElement.cloneNode(true);
+  Array.prototype.forEach.call(c.querySelectorAll('script,.btns'), function(n){ n.remove(); });
+  var b = new Blob(['<!DOCTYPE html>\\n' + c.outerHTML], { type:'text/html;charset=utf-8' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(b); a.download = ${JSON.stringify(fname)};
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function(){ URL.revokeObjectURL(a.href); }, 2000);
+}
+</script>
 </div></body></html>`;
 
       w.document.open();
@@ -10738,7 +10849,7 @@ ${show('inv') ? `- 재고조정 구분을 반드시 다룰 것. 실물 차이만
       const today = now.toISOString().slice(0, 10);
       // 이번 주(월~일) 범위
       const dow = (now.getDay() + 6) % 7; // 월=0
-      const mon = new Date(now); mon.setDate(now.getDate() - dow); mon.setHours(0, 0, 0, 0);
+      const mon = new Date(now); mon.setDate(now.getDate() - dow + weeklyWeekOffset * 7); mon.setHours(0, 0, 0, 0);
       const sun = new Date(mon); sun.setDate(mon.getDate() + 6);
       const weekStart = ymdStr(mon);
       const weekEnd = ymdStr(sun);
@@ -10811,25 +10922,71 @@ ${show('inv') ? `- 재고조정 구분을 반드시 다룰 것. 실물 차이만
         { label: '미해결 이슈', val: issuesOpen.length, unit: '건', sub: issuesClosedWeek.length ? `금주 ${issuesClosedWeek.length}건 해결` : '', danger: issuesOpen.some(i => i.severity === 'high') },
       ].map(c => `<div class="kcard"><div class="klabel">${c.label}</div><div class="kval" ${c.danger ? 'style="color:#e0483b"' : ''}>${c.val}<span class="u">${c.unit}</span></div><div class="ksub">${c.sub || ''}</div></div>`).join('');
 
-      const sevTag = (s) => s === 'high' ? '<span class="tag hi">긴급</span>' : s === 'low' ? '<span class="tag lo">참고</span>' : '<span class="tag md">보통</span>';
-      const stTag = (s) => s === 'closed' ? '<span class="tag ok">완료</span>' : '<span class="tag md">진행중</span>';
-      const issueRows = issueRowsSrc.length ? issueRowsSrc.map(i => `<tr${i.status === 'closed' ? ' class="done"' : ''}>
-        <td>${sevTag(i.severity)}</td><td>${esc(i.category)}</td>
-        <td><b>${esc(i.title)}</b>${i.detail ? `<div class="sm">${esc(i.detail)}</div>` : ''}</td>
-        <td>${esc(i.action) || '<span class="nodata">-</span>'}</td>
-        <td>${stTag(i.status)}</td>
-        <td class="sm">${esc((i.createdAt || '').slice(0, 10))}</td></tr>`).join('')
-        : '<tr><td colspan="6" class="nodata" style="text-align:center;padding:18px">등록된 이슈 없음</td></tr>';
+      // ── 등록 항목을 구분별로 묶는다 ──
+      // 사내 서식은 「한눈에 보기」 한 줄과 섹션 상세표가 같은 묶음을 봐야 한다.
+      // 두 벌로 만들면 표에는 있는데 목록에는 없는 항목이 생긴다.
+      const stateOf = (i) => i.state || (i.status === 'closed' ? '완료' : '진행중');
+      const BD_CLS = { '완료': 'bd-done', '진행중': 'bd-wip', '예정': 'bd-plan', '보류': 'bd-hold', '운영중': 'bd-run', '승인요청': 'bd-ask' };
+      const bd = (s) => `<span class="bd ${BD_CLS[s] || 'bd-wip'}">${esc(s)}</span>`;
+      const groupOf = (i) => i.group || (i.kind === 'improve' ? '개선 활동' : i.kind === 'ai' ? 'AI·시스템' : (i.category || '기타'));
+      const GROUP_ORDER = ['납기·품질', '입고', '보관', '불출', '재고', '검사연계', '설비/환경', '개선 활동', 'AI·시스템', '기타'];
+      const rptItems = [...issueRowsSrc, ...improveRows_, ...aiRows_];
+      const groups = [];
+      rptItems.forEach(i => {
+        const g = groupOf(i);
+        let e = groups.find(x => x.name === g);
+        if (!e) { e = { name: g, items: [] }; groups.push(e); }
+        e.items.push(i);
+      });
+      groups.sort((a, b) => {
+        const ia = GROUP_ORDER.indexOf(a.name), ib = GROUP_ORDER.indexOf(b.name);
+        return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+      });
 
-      const actRows = (list, empty) => list.length ? list.map(i => `<tr${i.status === 'closed' ? ' class="done"' : ''}>
-        <td><b>${esc(i.title)}</b>${i.detail ? `<div class="sm">${esc(i.detail)}</div>` : ''}</td>
-        <td>${esc(i.action) || '<span class="nodata">-</span>'}</td>
-        <td>${stTag(i.status)}</td>
-        <td class="sm">${esc((i.createdAt || '').slice(0, 10))}</td></tr>`).join('')
-        : `<tr><td colspan="4" class="nodata" style="text-align:center;padding:18px">${empty}</td></tr>`;
-      const improveRows = actRows(improveRows_, '금주 등록된 개선 활동 없음');
-      const aiActRows = actRows(aiRows_, '금주 등록된 AI·시스템 작업 없음');
+      // 한눈에 보기 — 현황은 한 줄로 줄인다
+      const oneLine = (i) => {
+        const t = String(i.summary || i.detail || i.action || '').replace(/\s+/g, ' ').trim();
+        if (!t) return '<span class="nodata">-</span>';
+        return t.length > 46 ? `${esc(t.slice(0, 45))}…` : esc(t);
+      };
+      let ovNo = 0;
+      const ovBody = groups.map(g => g.items.map((i, k) => {
+        ovNo++;
+        return `<tr${k === g.items.length - 1 ? ' class="ge"' : ''}>`
+          + `<td class="no">${String(ovNo).padStart(2, '0')}</td>`
+          + (k === 0 ? `<td class="grp" rowspan="${g.items.length}">${esc(g.name)}</td>` : '')
+          + `<td>${esc(i.title)}</td><td>${oneLine(i)}</td>`
+          + `<td class="c">${bd(stateOf(i))}</td></tr>`;
+      }).join('')).join('');
+      const ovw = ovBody
+        ? `<details class="ovw" open>
+    <summary>한눈에 보기 (Overview)<span style="font-weight:400;font-size:11px;color:#8792a8;margin-left:8px;">${rptItems.length}건</span></summary>
+    <table class="ovt"><thead><tr><th style="width:30px">#</th><th style="width:96px">구분</th><th style="width:25%">항목</th><th>현황 요약</th><th style="width:72px" class="c">상태</th></tr></thead><tbody>${ovBody}</tbody></table>
+  </details>`
+        : `<details class="ovw" open><summary>한눈에 보기 (Overview)</summary>
+    <p style="font-size:12px;color:#8792a8;padding:14px 2px;">등록된 업무 항목이 없습니다. KPI 탭 → 「이슈·활동 기록」에 이번 주 한 일을 넣으면 구분별로 묶여 여기에 나옵니다.</p></details>`;
 
+      // 섹션 상세표 — 항목 / 현황 / 후속작업·병목 / 상태
+      const dtRows = (items) => items.map(i => {
+        const cur = [];
+        if (i.detail) cur.push(esc(i.detail).replace(/\n/g, '<br>'));
+        if (i.action) cur.push(`조치: ${esc(i.action)}`);
+        if (!cur.length) cur.push('<span class="nodata">-</span>');
+        const nxt = [`<b>후속작업:</b> ${i.next ? esc(i.next) : '-'}`, `<b>병목:</b> ${i.block ? esc(i.block) : '없음'}`];
+        return `<tr><td class="it">${esc(i.title)}${i.sublabel ? `<em>${esc(i.sublabel)}</em>` : ''}</td>`
+          + `<td>${cur.join('<br>')}</td><td class="nx">${nxt.join('<br>')}</td>`
+          + `<td class="st">${bd(stateOf(i))}</td></tr>`;
+      }).join('');
+
+      let secNo = 0;
+      const no = () => String(++secNo).padStart(2, '0');
+      const DT_HEAD = '<thead><tr><th style="width:132px">항목</th><th>현황</th><th style="width:27%">후속작업 / 병목</th><th style="width:74px">상태</th></tr></thead>';
+      const itemSecs = groups.map(g => `<div class="sec">
+    <div class="sechd"><span class="secno">${no()}</span><h2>${esc(g.name)}</h2><span class="note">${g.items.length}건</span></div>
+    <table class="dt">${DT_HEAD}<tbody>${dtRows(g.items)}</tbody></table>
+  </div>`).join('\n  ');
+
+      // ── 대시보드가 자동으로 채우는 자료 섹션 ──
       const overdueRows = overdue.length ? overdue.slice(0, 15).map(d => {
         const days = Math.floor((new Date(today) - new Date(d.deliveryDate)) / 86400000);
         return `<tr><td>${esc(d.poNo)}</td><td>${esc(d.material)}</td><td class="sm">${esc(d.description)}</td>
@@ -10847,68 +11004,74 @@ ${show('inv') ? `- 재고조정 구분을 반드시 다룰 것. 실물 차이만
          <td class="sm">${esc(d.description)}</td><td style="text-align:right">${esc(d.qty)}</td><td>${esc(d.supplier)}</td></tr>`
       ).join('') : '<tr><td colspan="6" class="nodata" style="text-align:center;padding:18px">예정 없음</td></tr>';
 
-      let secNo = 1;
-      const no = () => String(secNo++).padStart(2, '0');
+      // 기간 표기는 사내 서식과 같게 월~금
+      const friDate = new Date(mon); friDate.setDate(mon.getDate() + 4);
+      const dot = (d) => String(d).replace(/-/g, '.');
+      const periodTxt = `${dot(weekStart)} – ${dot(ymdStr(friDate)).slice(5)}`;
+      const fname = `weekly_report_${ymdStr(friDate).replace(/-/g, '')}_${REPORT_WHO.file}.html`;
+
       const html = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>자재 주간 운영 보고서 ${weekStart}</title>
+<title>자재 주간 보고서 ${periodTxt}</title>
 <style>${REPORT_CSS}
-  .tag{display:inline-block;padding:2px 9px;border-radius:100px;font-size:10px;font-weight:800;white-space:nowrap;}
-  .tag.hi{background:#fdecea;color:#c0392b;} .tag.md{background:#fff6e0;color:#9a6b00;} .tag.lo{background:#eef1f6;color:#65718a;}
-  .tag.ok{background:#e6f7f0;color:#0f7a58;}
-  tr.done td{opacity:.62;}
   .lateb{display:inline-block;margin-left:5px;padding:1px 7px;border-radius:100px;font-size:10px;font-weight:800;background:#fdecea;color:#c0392b;}
   .sm{font-size:11px;color:var(--mute);}
 </style></head><body><div class="page">
 <div class="hd"><div class="hdrow">
   <div>
-    <div class="eyebrow">Promega PBK · Material Weekly</div>
-    <h1>주간 운영 보고서<span class="per">${weekStart.slice(5)} ~ ${weekEnd.slice(5)}</span></h1>
-    <div class="sub">생성 ${now.toLocaleString('ko-KR')}<br>데이터 기준 · Stock ${esc(lastUpdated)} / Open PO ${esc(openPOLastUpdated)}</div>
+    <div class="eyebrow">Weekly Report</div>
+    <h1>자재 주간 보고<span class="per">${periodTxt}</span></h1>
+    <div class="sub">${REPORT_WHO.org}</div>
   </div>
-  <div class="grade">
-    <span class="gtag"><span class="gdot" style="background:${(overdue.length + qs.over8Days + issuesOpen.length) === 0 ? '#0f9d70' : '#FDB813'}"></span>조치 ${overdue.length + qs.over8Days + issuesOpen.length}건</span>
-    <div class="greason">납품 지연 ${overdue.length} · 검사 지연 ${qs.over8Days} · 이슈 ${issuesOpen.length}</div>
-  </div>
+  <div class="who"><b>${REPORT_WHO.name}</b>${REPORT_WHO.role}<br>${REPORT_WHO.mail}</div>
 </div></div>
+<div class="metabar">
+  <div class="mi"><span>기간 / Period</span>${periodTxt}</div>
+  <div class="mi"><span>작성일 / Date</span>${dot(today)}</div>
+  <div class="mi"><span>부서 / Dept.</span>${REPORT_WHO.dept}</div>
+  <div class="mi"><span>데이터 기준</span>Stock ${esc(lastUpdated)} · Open PO ${esc(openPOLastUpdated)}</div>
+</div>
 <div class="body">
-  <div class="sec">
-    <div class="sechd"><span class="secno">${no()}</span><h2>금주 현황</h2><span class="note">${weekStart} ~ ${weekEnd}</span></div>
+  <div class="sec" style="margin-top:30px;">
     <div class="cards">${cards}</div>
   </div>
+  ${ovw}
   ${aiText ? `<div class="sec">
-    <div class="sechd"><span class="secno">${no()}</span><h2>요약 및 조치 요청</h2><span class="note">AI 작성</span></div>
-    ${aiBlock('📌', '금주 요약', section('금주 요약'), '#455DA0')}
+    <div class="sechd"><span class="secno">${no()}</span><h2>금주 요약 · 조치 요청</h2><span class="note">AI 작성</span></div>
+    ${aiBlock('📌', '금주 요약', section('금주 요약'), '#2E6DA0')}
     ${aiBlock('📣', '조치 요청', section('조치 요청'), '#e0483b')}
   </div>` : ''}
-  <div class="sec">
-    <div class="sechd"><span class="secno">${no()}</span><h2>자재 업무 이슈</h2><span class="note">미해결 ${issuesOpen.length}건${issuesClosedWeek.length ? ` · 금주 해결 ${issuesClosedWeek.length}건` : ''}</span></div>
-    <table><thead><tr><th style="width:56px">중요도</th><th style="width:70px">분류</th><th>발생 내용</th><th style="width:26%">조치 내역</th><th style="width:66px">상태</th><th style="width:82px">등록일</th></tr></thead><tbody>${issueRows}</tbody></table>
-  </div>
-  <div class="sec">
-    <div class="sechd"><span class="secno">${no()}</span><h2>개선 활동</h2><span class="note">${improveRows_.length}건</span></div>
-    <table><thead><tr><th>활동</th><th style="width:32%">진행 내용</th><th style="width:66px">상태</th><th style="width:82px">등록일</th></tr></thead><tbody>${improveRows}</tbody></table>
-  </div>
-  <div class="sec">
-    <div class="sechd"><span class="secno">${no()}</span><h2>AI · 시스템</h2><span class="note">${aiRows_.length}건</span></div>
-    <table><thead><tr><th>작업</th><th style="width:32%">진행 내용</th><th style="width:66px">상태</th><th style="width:82px">등록일</th></tr></thead><tbody>${aiActRows}</tbody></table>
-  </div>
+  ${itemSecs}
   <div class="sec">
     <div class="sechd"><span class="secno">${no()}</span><h2>납품 지연</h2><span class="note">구매 공유 · ${overdue.length}건</span></div>
-    <table><thead><tr><th>PO</th><th>자재</th><th>품명</th><th>납기</th><th style="text-align:right">수량</th><th>공급사</th></tr></thead><tbody>${overdueRows}</tbody></table>
+    <table class="dt"><thead><tr><th>PO</th><th>자재</th><th>품명</th><th>납기</th><th style="text-align:right">수량</th><th>공급사</th></tr></thead><tbody>${overdueRows}</tbody></table>
   </div>
   <div class="sec">
     <div class="sechd"><span class="secno">${no()}</span><h2>수입검사 장기 대기</h2><span class="note">QA 공유 · 8일 이상 ${qs.over8Days}건</span></div>
-    <table><thead><tr><th>자재</th><th>품명</th><th>위치</th><th>입고일</th><th style="text-align:right">경과</th></tr></thead><tbody>${qsRows}</tbody></table>
+    <table class="dt"><thead><tr><th>자재</th><th>품명</th><th>위치</th><th>입고일</th><th style="text-align:right">경과</th></tr></thead><tbody>${qsRows}</tbody></table>
   </div>
   <div class="sec">
     <div class="sechd"><span class="secno">${no()}</span><h2>금주 납품 예정</h2><span class="note">${upcoming.length}건</span></div>
-    <table><thead><tr><th>납기</th><th>PO</th><th>자재</th><th>품명</th><th style="text-align:right">수량</th><th>공급사</th></tr></thead><tbody>${upRows}</tbody></table>
+    <table class="dt"><thead><tr><th>납기</th><th>PO</th><th>자재</th><th>품명</th><th style="text-align:right">수량</th><th>공급사</th></tr></thead><tbody>${upRows}</tbody></table>
   </div>
 </div>
 <div class="foot">
-  <span>자재담당 주간 운영 현황 · 대시보드 자동 집계${aiText ? ' · 요약 AI(Claude) 작성' : ''}<br>공식 KPI 지표는 월간 보고서 참조</span>
-  <button class="printbtn" onclick="window.print()">인쇄 / PDF 저장</button>
+  <span>Promega Biosystems Korea · ${REPORT_WHO.dept}<br>등록 항목 + 대시보드 자동 집계${aiText ? ' · 요약 AI(Claude) 작성' : ''} · 공식 KPI 지표는 월간 보고서 참조</span>
+  <span class="btns">
+    <button class="printbtn ghost" onclick="saveHtml()">HTML 저장</button>
+    <button class="printbtn" onclick="window.print()">인쇄 / PDF</button>
+  </span>
 </div>
+<script>
+function saveHtml(){
+  var c = document.documentElement.cloneNode(true);
+  Array.prototype.forEach.call(c.querySelectorAll('script,.btns'), function(n){ n.remove(); });
+  var b = new Blob(['<!DOCTYPE html>\\n' + c.outerHTML], { type:'text/html;charset=utf-8' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(b); a.download = ${JSON.stringify(fname)};
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function(){ URL.revokeObjectURL(a.href); }, 2000);
+}
+</script>
 </div></body></html>`;
 
       w.document.open();
@@ -10929,17 +11092,30 @@ ${show('inv') ? `- 재고조정 구분을 반드시 다룰 것. 실물 차이만
   // 자재 업무 이슈 저장/삭제
   const saveWorkIssue = () => {
     if (!newIssue.title.trim()) { showToast('이슈 제목을 입력하세요', 'error'); return; }
-    const item = { ...newIssue, id: Date.now(), createdAt: new Date().toISOString(), closedAt: null };
+    // 상태는 배지 글자(state) 가 기준이고, 기존 화면이 보는 status 를 거기에 맞춘다.
+    // 둘을 따로 두면 목록에서는 진행중인데 보고서에서는 완료로 나온다.
+    const st = newIssue.state || '진행중';
+    const closed = st === '완료';
+    const item = {
+      ...newIssue, state: st, status: closed ? 'closed' : 'open',
+      group: newIssue.group || (newIssue.kind === 'improve' ? '개선 활동' : newIssue.kind === 'ai' ? 'AI·시스템' : newIssue.category),
+      id: Date.now(), createdAt: new Date().toISOString(), closedAt: closed ? new Date().toISOString() : null,
+    };
     const next = [item, ...workIssues];
     setWorkIssues(next);
     safeStorage.setItem('pbk_work_issues', JSON.stringify(next));
-    setNewIssue({ title: '', detail: '', category: '입고', severity: 'normal', status: 'open', action: '' });
+    setNewIssue(BLANK_ISSUE);
     setShowIssueModal(false);
     showToast('📝 이슈가 등록되었습니다 (주간 보고서에 포함)', 'success');
   };
   const toggleIssueStatus = (id) => {
     const next = workIssues.map(i => i.id === id
-      ? { ...i, status: i.status === 'closed' ? 'open' : 'closed', closedAt: i.status === 'closed' ? null : new Date().toISOString() }
+      ? {
+          ...i,
+          status: i.status === 'closed' ? 'open' : 'closed',
+          state: i.status === 'closed' ? (i.state === '완료' ? '진행중' : (i.state || '진행중')) : '완료',
+          closedAt: i.status === 'closed' ? null : new Date().toISOString(),
+        }
       : i);
     setWorkIssues(next);
     safeStorage.setItem('pbk_work_issues', JSON.stringify(next));
@@ -19174,7 +19350,7 @@ ${lines}
                     <div className="flex-1 min-w-[200px]">
                       <p className="font-semibold text-slate-800 text-sm">📑 보고서</p>
                       <p className="text-xs text-gray-500 mt-0.5">
-                        월간 = 공식 KPI 4종 추이 · 주간 = 운영 현황(납품·검사·이슈)
+                        사내 서식(Weekly meeting / Monthly report) 그대로 · 열린 창에서 HTML 저장
                         {workIssues.filter(i => i.status !== 'closed').length > 0 &&
                           <span className="ml-1 text-amber-600 font-medium">· 미해결 이슈 {workIssues.filter(i => i.status !== 'closed').length}건</span>}
                       </p>
@@ -19185,6 +19361,15 @@ ${lines}
                     >
                       <Plus className="w-4 h-4" /> 이슈·활동 기록
                     </button>
+                    <select
+                      value={weeklyWeekOffset}
+                      onChange={e => setWeeklyWeekOffset(Number(e.target.value))}
+                      title="주간 보고서가 다룰 주"
+                      className="border border-slate-200 rounded-lg px-2 py-2 text-sm text-slate-700"
+                    >
+                      <option value={0}>이번 주</option>
+                      <option value={-1}>지난주</option>
+                    </select>
                     <button
                       onClick={generateWeeklyReport}
                       disabled={weeklyReportLoading}
@@ -19192,7 +19377,7 @@ ${lines}
                         weeklyReportLoading ? 'bg-gray-300 text-gray-500 cursor-wait' : 'bg-cyan-600 text-white hover:bg-cyan-700'
                       }`}
                     >
-                      {weeklyReportLoading ? <><RefreshCw className="w-4 h-4 animate-spin" /> 생성 중...</> : <><Calendar className="w-4 h-4" /> 주간 운영 보고서</>}
+                      {weeklyReportLoading ? <><RefreshCw className="w-4 h-4 animate-spin" /> 생성 중...</> : <><Calendar className="w-4 h-4" /> 주간 보고서</>}
                     </button>
                     <button
                       onClick={generateKpiReport}
@@ -27174,7 +27359,7 @@ ${mon}월 세금계산서 ${cha}마감을 진행하려고 합니다.
               <div className="px-6 py-4 border-b flex justify-between items-center">
                 <div>
                   <h3 className="font-bold text-slate-800">📝 이슈 · 개선활동 기록</h3>
-                  <p className="text-xs text-gray-500 mt-0.5">등록한 내용은 주간 운영 보고서에 자동으로 들어갑니다</p>
+                  <p className="text-xs text-gray-500 mt-0.5">등록한 내용이 주간 보고서의 「한눈에 보기」와 구분별 상세표로 그대로 들어갑니다</p>
                 </div>
                 <button onClick={() => setShowIssueModal(false)} className="text-gray-400 hover:text-gray-600"><X className="w-5 h-5" /></button>
               </div>
@@ -27194,45 +27379,67 @@ ${mon}월 세금계산서 ${cha}마감을 진행하려고 합니다.
                     ))}
                   </div>
 
-                  <input
-                    type="text" value={newIssue.title}
-                    onChange={e => setNewIssue(p => ({ ...p, title: e.target.value }))}
-                    placeholder={newIssue.kind === 'issue' ? '무슨 일이 있었나요? (예: 71242 라벨 수량 부족 입고)' : newIssue.kind === 'improve' ? '무엇을 개선했나요? (예: A1 랙 FIFO 정리)' : '어떤 작업을 했나요? (예: 키팅 바코드 스캐너 도입)'}
-                    className="w-full border rounded-lg px-3 py-2 text-sm"
-                  />
+                  <div className="flex gap-2">
+                    <input
+                      type="text" value={newIssue.title}
+                      onChange={e => setNewIssue(p => ({ ...p, title: e.target.value }))}
+                      placeholder={newIssue.kind === 'issue' ? '항목명 (예: 71242 라벨 수량 부족)' : newIssue.kind === 'improve' ? '항목명 (예: A1 랙 FIFO 정리)' : '항목명 (예: 키팅 바코드 스캐너 도입)'}
+                      className="flex-1 border rounded-lg px-3 py-2 text-sm"
+                    />
+                    <input
+                      type="text" value={newIssue.sublabel}
+                      onChange={e => setNewIssue(p => ({ ...p, sublabel: e.target.value }))}
+                      placeholder="부제 (예: PO 4500247519)"
+                      className="w-44 border rounded-lg px-3 py-2 text-sm"
+                    />
+                  </div>
                   <textarea
                     value={newIssue.detail} rows={2}
                     onChange={e => setNewIssue(p => ({ ...p, detail: e.target.value }))}
-                    placeholder="상세 내용 (선택)"
+                    placeholder="현황 — 무슨 일이 있었는지 (보고서의 '현황' 칸)"
                     className="w-full border rounded-lg px-3 py-2 text-sm resize-none"
                   />
                   <textarea
                     value={newIssue.action} rows={2}
                     onChange={e => setNewIssue(p => ({ ...p, action: e.target.value }))}
-                    placeholder={newIssue.kind === 'issue' ? '어떻게 조치했나요? (예: 공급사 재발송 요청, 생산 일정 조정)' : '진행 내용 / 결과'}
+                    placeholder={newIssue.kind === 'issue' ? '조치 — 어떻게 처리했는지 (선택)' : '진행 내용 / 결과 (선택)'}
                     className="w-full border rounded-lg px-3 py-2 text-sm resize-none"
                   />
+                  <div className="flex gap-2">
+                    <input
+                      type="text" value={newIssue.next}
+                      onChange={e => setNewIssue(p => ({ ...p, next: e.target.value }))}
+                      placeholder="후속작업 (예: 12/04 까지 판정 파일 제출)"
+                      className="flex-1 border rounded-lg px-3 py-2 text-sm"
+                    />
+                    <input
+                      type="text" value={newIssue.block}
+                      onChange={e => setNewIssue(p => ({ ...p, block: e.target.value }))}
+                      placeholder="병목 (비우면 '없음')"
+                      className="flex-1 border rounded-lg px-3 py-2 text-sm"
+                    />
+                  </div>
                   <div className="flex gap-2 flex-wrap items-center">
+                    <select
+                      value={newIssue.group || (newIssue.kind === 'improve' ? '개선 활동' : newIssue.kind === 'ai' ? 'AI·시스템' : newIssue.category)}
+                      onChange={e => setNewIssue(p => ({ ...p, group: e.target.value, category: CATS.includes(e.target.value) ? e.target.value : p.category }))}
+                      title="보고서에서 이 제목으로 묶여 나옵니다"
+                      className="border rounded-lg px-3 py-2 text-sm">
+                      {REPORT_GROUPS.map(c => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                    <select value={newIssue.state} onChange={e => setNewIssue(p => ({ ...p, state: e.target.value }))}
+                      className="border rounded-lg px-3 py-2 text-sm">
+                      {REPORT_STATES.map(c => <option key={c} value={c}>{c}</option>)}
+                    </select>
                     {newIssue.kind === 'issue' && (
-                      <>
-                        <select value={newIssue.category} onChange={e => setNewIssue(p => ({ ...p, category: e.target.value }))}
-                          className="border rounded-lg px-3 py-2 text-sm">
-                          {CATS.map(c => <option key={c} value={c}>{c}</option>)}
-                        </select>
-                        <select value={newIssue.severity} onChange={e => setNewIssue(p => ({ ...p, severity: e.target.value }))}
-                          className="border rounded-lg px-3 py-2 text-sm">
-                          <option value="high">긴급</option>
-                          <option value="normal">보통</option>
-                          <option value="low">참고</option>
-                        </select>
-                      </>
+                      <select value={newIssue.severity} onChange={e => setNewIssue(p => ({ ...p, severity: e.target.value }))}
+                        className="border rounded-lg px-3 py-2 text-sm">
+                        <option value="high">긴급</option>
+                        <option value="normal">보통</option>
+                        <option value="low">참고</option>
+                      </select>
                     )}
-                    <label className="flex items-center gap-1.5 text-sm text-gray-600 ml-auto">
-                      <input type="checkbox" checked={newIssue.status === 'closed'}
-                        onChange={e => setNewIssue(p => ({ ...p, status: e.target.checked ? 'closed' : 'open' }))} />
-                      완료됨
-                    </label>
-                    <button onClick={saveWorkIssue} className="px-5 py-2 bg-indigo-600 text-white rounded-lg text-sm font-medium hover:bg-indigo-700">
+                    <button onClick={saveWorkIssue} className="ml-auto px-5 py-2 bg-indigo-600 text-white rounded-lg text-sm font-medium hover:bg-indigo-700">
                       등록
                     </button>
                   </div>
