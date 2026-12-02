@@ -5402,10 +5402,13 @@ export default function PBKWarehouseSystem() {
   //  - ZBIN·ME2N 이 둘 다 기록 뒤에 새로 올라왔으면 버린다 — SAP 숫자에 이미 들어 있다.
   useEffect(() => {
     const live = new Map();
-    ['pending', 'mismatch'].forEach(t => (taxFlow?.[t] || []).forEach(g => {
-      if (g && g.delivery && g.po_number && !live.has(g.po_number)) live.set(g.po_number, g);
+    // done(입고완료)도 본다 — 요청 뒤 세금계산서가 빨리 와서 입고완료로 넘어간 건을 놓치지 않게.
+    //   서버가 입고완료의 최근 3일 명세서에는 단가 대조(품목·PO)를 붙여 준다.
+    ['pending', 'mismatch', 'done'].forEach(t => (taxFlow?.[t] || []).forEach(g => {
+      if (g && g.delivery && g.po_number && !live.has(g.po_number)
+          && (t !== 'done' || g.price_check?.detail?.length)) live.set(g.po_number, g);
     }));
-    ['pending_batches', 'mismatch_batches'].forEach(t => (taxFlow?.[t] || []).forEach(b => {
+    ['pending_batches', 'mismatch_batches', 'done_batches'].forEach(t => (taxFlow?.[t] || []).forEach(b => {
       const k = b && b.batch ? `batch:${b.batch}` : '';
       if (k && !live.has(k)) live.set(k, b);
     }));
