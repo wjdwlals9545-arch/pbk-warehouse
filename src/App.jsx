@@ -120,7 +120,203 @@ const SYNC_KEYS = [
   'pbk_adjust_notes',     // 재고조정 사유 메모 — 손으로 적은 거라 백업한다
   'pbk_adjust_kinds',     // 재고조정 구분(실물/품번/발주외) — 손으로 고친 것만 담는다
   'pbk_work_issues',
+  'pbk_pending_gr',       // 임시 반영 — 세금계산서 요청한 건의 품목·수량 (SAP 가 따라오면 버린다)
+  'pbk_pending_ud',       // 임시 반영 — U/D 요청 메일에서 읽은 품목·수량
 ];
+
+// ═══════════════════════════════════════════════════════════════
+//  임시 반영 — SAP 가 따라오기 전까지의 공백을 메운다
+// ═══════════════════════════════════════════════════════════════
+//  SAP 숫자(ZBIN·ME2N)는 사람이 내려받아 SAP_Drop 에 넣어야 바뀐다. 그 사이에
+//  입고처리를 끝낸 건(세금계산서 요청 메일을 보낸 건)과 수입검사가 끝난 건
+//  (U/D 요청 메일이 온 건)이 화면에는 아직 '미입고' · 'Q재고' 로 남는다.
+//  그 공백 동안만 겹쳐 보여준다.
+//
+//  - SAP 원본 배열은 건드리지 않는다. 겹친 결과를 따로 만든다 (원본은 *Sap 상태).
+//  - 기록 시각보다 새 SAP 파일이 올라오면 그 기록은 버린다. 새 SAP 숫자에 이미 들어 있다.
+//    재고(ZBIN)와 납품(ME2N)은 따로 올라오므로 각자 자기 파일 시각으로 판정한다.
+//  - 겹친 줄에는 interimGr / interimUd 를 달아 화면이 '임시' 임을 표시하게 한다.
+const INTERIM_OK_SRC = new Set(['po', 'item_po']);   // PO 가 확실히 특정된 줄만 수량에 넣는다
+
+// 세금계산서 흐름의 한 건(개별 또는 묶음)에서 반영할 줄과 뺄 줄을 가른다
+const interimGrLinesOf = (entry) => {
+  const det = entry?.batch
+    ? (entry.deliveries || []).flatMap(d => (d.price_check?.detail || []).map(x => ({ ...x, _file: d.name || d.filename })))
+    : (entry?.price_check?.detail || entry?.delivery?.price_check?.detail || [])
+        .map(x => ({ ...x, _file: entry?.delivery?.name || entry?.delivery?.filename }));
+  const lines = [], skipped = [];
+  det.forEach(x => {
+    const qty = Number(x.qty) || 0;
+    const base = { po: String(x.matched_po || ''), material: String(x.material || ''), qty, file: x._file || '' };
+    let why = '';
+    if (!qty) why = '수량 없음';
+    else if (!INTERIM_OK_SRC.has(x.source)) why = x.source === 'none' ? '발주에 없는 자재' : '어느 발주 건인지 못 정함';
+    else if (x.qty_over) why = '발주 잔량보다 많음';
+    else if (!base.po || !base.material) why = 'PO·자재 미상';
+    (why ? skipped : lines).push(why ? { ...base, why } : base);
+  });
+  return { lines, skipped };
+};
+
+// SAP 파일 시각. GitHub 커밋 시각(epoch)이 기준이다.
+//   커밋 조회가 실패하면 epoch 가 0 으로 저장된다. 그대로 두면 임시 기록이 영영 안 빠져
+//   SAP 에 이미 들어간 수량을 한 번 더 더한다. 그때는 갱신 시각 문자열로 대신한다
+//   (조회 실패 시 그 문자열은 읽은 시각이라 기록이 일찍 빠지는 쪽으로 틀린다 — 그쪽이 안전하다).
+const SAP_EPOCH_KEYS = {
+  stock: { epoch: ['pbk_stock_epoch'], updated: ['pbk_last_updated'] },
+  del:   { epoch: ['pbk_po_epoch', 'pbk_del_epoch'], updated: ['pbk_delivery_updated', 'pbk_open_po_updated'] },
+};
+const readSapEpoch = (kind) => {
+  const k = SAP_EPOCH_KEYS[kind];
+  const e = Math.max(0, ...k.epoch.map(x => parseInt(safeStorage.getItem(x) || '0') || 0));
+  if (e) return e;
+  for (const x of k.updated) {
+    const d = parseKoreanDate(safeStorage.getItem(x));
+    if (d && !isNaN(d.getTime())) return d.getTime();
+  }
+  return 0;
+};
+
+// 기록이 아직 유효한가 — 그 뒤로 SAP 파일이 새로 올라오지 않았나
+const interimAlive = (rec, sapEpoch) => !rec?.dismissed && (rec?.at || 0) > (sapEpoch || 0);
+
+// (po, material) → 남은 차감 수량
+const interimGrMap = (recs, sapEpoch) => {
+  const m = new Map();
+  (recs || []).filter(r => interimAlive(r, sapEpoch)).forEach(r =>
+    (r.lines || []).forEach(l => {
+      const k = `${l.po}|${l.material}`;
+      m.set(k, (m.get(k) || 0) + (Number(l.qty) || 0));
+    }));
+  return m;
+};
+
+// ME2N 원본 행(Open PO 줄) — 미납 qty 를 줄인다. 0 이 되면 뺀다.
+const applyInterimToRaw = (rows, recs, sapEpoch, qtyKey) => {
+  const left = interimGrMap(recs, sapEpoch);
+  if (!left.size || !Array.isArray(rows)) return rows;
+  const out = [];
+  rows.forEach(r => {
+    const k = `${r.poNo}|${r.material}`;
+    const want = left.get(k) || 0;
+    if (!want) { out.push(r); return; }
+    const have = Number(r[qtyKey]) || 0;
+    const take = Math.min(have, want);
+    left.set(k, want - take);
+    if (have - take <= 0) return;                       // 다 들어온 줄
+    const nr = { ...r, [qtyKey]: have - take, interimGr: take, sapQty: have };
+    if (qtyKey === 'remainQty') nr.receivedQty = (Number(r.receivedQty) || 0) + take;
+    out.push(nr);
+  });
+  return out;
+};
+
+// Open PO 집계(자재별) — 납기 일정에서 줄이고 합계를 다시 낸다
+const applyInterimToOpenPO = (agg, recs, sapEpoch) => {
+  const left = interimGrMap(recs, sapEpoch);
+  if (!left.size || !Array.isArray(agg)) return agg;
+  const out = [];
+  agg.forEach(a => {
+    let touched = 0;
+    const sch = (a.schedules || []).map(s => {
+      const k = `${s.po}|${a.material}`;
+      const want = left.get(k) || 0;
+      if (!want) return s;
+      const take = Math.min(Number(s.qty) || 0, want);
+      left.set(k, want - take);
+      touched += take;
+      return { ...s, qty: (Number(s.qty) || 0) - take };
+    }).filter(s => (Number(s.qty) || 0) > 0);
+    if (!touched) { out.push(a); return; }
+    // 일정은 12줄까지만 담긴다(파서 제한). 합계는 일정을 다시 더하지 말고 원래 합계에서 뺀다.
+    const total = (Number(a.totalQty) || 0) - touched;
+    if (total <= 0) return;
+    const dates = sch.map(s => s.date).filter(Boolean).sort();
+    out.push({ ...a, schedules: sch, totalQty: total, sapQty: a.totalQty, interimGr: touched,
+               poNumbers: [...new Set(sch.map(s => s.po).filter(Boolean))],
+               nextDelivery: dates[0] || a.nextDelivery });
+  });
+  return out;
+};
+
+// 재고(자재별 1행) — 들어온 수량을 더한다. Bin 은 건드리지 않는다.
+const applyInterimToInventory = (inv, recs, sapEpoch, descOf) => {
+  if (!Array.isArray(inv)) return inv;
+  const add = new Map();
+  (recs || []).filter(r => interimAlive(r, sapEpoch)).forEach(r =>
+    (r.lines || []).forEach(l => add.set(l.material, (add.get(l.material) || 0) + (Number(l.qty) || 0))));
+  if (!add.size) return inv;
+  const seen = new Set();
+  const out = inv.map(it => {
+    const x = add.get(String(it.material));
+    if (!x) return it;
+    seen.add(String(it.material));
+    return { ...it, stock: (Number(it.stock) || 0) + x, sapStock: it.stock, interimGr: x };
+  });
+  // 재고가 0 이라 ZBIN 에 아예 없던 자재 — 행을 새로 단다 (Bin 은 비워 둔다)
+  add.forEach((x, mat) => {
+    if (seen.has(mat)) return;
+    const d = descOf ? descOf(mat) : null;
+    out.push({ material: mat, description: d?.description || '', bin: '', allBins: [],
+               stock: x, unit: d?.unit || 'EA', sapStock: 0, interimGr: x, interimOnly: true });
+  });
+  return out;
+};
+
+// Q재고 — U/D 요청된 수량만큼 뺀다. 총재고는 그대로다 (Q 는 이미 총재고에 들어 있다).
+//   Q 에 없는 자재이거나 Q 보다 많이 요청된 줄은 읽기 오류일 수 있어 반영하지 않는다.
+const planInterimUd = (q, udRecs, sapEpoch) => {
+  const qty = new Map();
+  (Array.isArray(q) ? q : []).forEach(r => qty.set(String(r.material), (qty.get(String(r.material)) || 0) + (Number(r.stock) || 0)));
+  const used = new Map();
+  const plan = [];       // { rec, row, ok, why }
+  (udRecs || []).filter(r => interimAlive({ at: r.at_ms, dismissed: r.dismissed }, sapEpoch) && r.status === 'ok')
+    .sort((a, b) => (a.at_ms || 0) - (b.at_ms || 0))
+    .forEach(rec => (rec.rows || []).forEach(row => {
+      const mat = String(row.material || '');
+      const have = (qty.get(mat) || 0) - (used.get(mat) || 0);
+      const n = Number(row.qty) || 0;
+      let why = '';
+      if (!qty.has(mat)) why = 'Q재고에 없는 자재 (이미 풀렸거나 품번을 잘못 읽음)';
+      else if (n > have) why = `요청 ${n} > Q재고 ${have}`;
+      if (!why) used.set(mat, (used.get(mat) || 0) + n);
+      plan.push({ rec, row, ok: !why, why });
+    }));
+  return { plan, used };
+};
+
+const applyInterimToQStock = (q, used) => {
+  if (!used || !used.size || !Array.isArray(q)) return q;
+  const left = new Map(used);
+  const out = [];
+  q.forEach(r => {
+    const mat = String(r.material);
+    const want = left.get(mat) || 0;
+    if (!want) { out.push(r); return; }
+    const have = Number(r.stock) || 0;
+    const take = Math.min(have, want);
+    left.set(mat, want - take);
+    if (have - take > 0) out.push({ ...r, stock: have - take, sapStock: have, interimUd: take });
+  });
+  return out;
+};
+
+// 임시 반영된 숫자 옆에 붙는 꼬리표. 원래 SAP 숫자를 툴팁으로 보여준다.
+const InterimTag = ({ n, kind, sap, unit }) => {
+  if (!n) return null;
+  const gr = kind === 'gr';
+  const label = gr ? `입고처리 +${n}` : `U/D 요청 −${n}`;
+  const tip = gr
+    ? `세금계산서 요청 메일을 보낸 건 = SAP 입고처리를 마친 건입니다.\nSAP 자료가 아직 안 따라와서 임시로 반영했습니다 (SAP 기준 ${sap ?? '-'} ${unit || ''}).\n다음 ZBIN·ME2N 이 올라오면 이 표시는 빠지고 SAP 숫자로 바뀝니다.`
+    : `U/D 요청 메일이 온 건입니다 (실제 SAP U/D 는 아직일 수 있습니다).\nQ재고를 임시로 풀어 보여줍니다 (SAP 기준 Q ${sap ?? '-'} ${unit || ''}).\n다음 ZBIN 이 올라오면 이 표시는 빠집니다.`;
+  return (
+    <span title={tip}
+      className={`ml-1 inline-block text-[10px] font-semibold px-1 py-0.5 rounded border align-middle whitespace-nowrap ${
+        gr ? 'bg-violet-50 text-violet-700 border-violet-200' : 'bg-teal-50 text-teal-700 border-teal-200'}`}>
+      ⏳ {label}
+    </span>
+  );
+};
 
 // 재고조정 구분 — 같은 조정이라도 성격이 다르다.
 // 'A 가 B 보다 낫다' 를 말하려는 게 아니라, 줄일 수 있는 것과 없는 것을 가르려는 것이다.
@@ -2627,10 +2823,11 @@ export default function PBKWarehouseSystem() {
   const [fullBins, setFullBins] = useState([]); // Bin 100% 알림용
   
   // 재고 데이터 (SAP 엑셀에서 로드)
-  const [inventoryData, setInventoryData] = useState(() => {
+  // *Sap = SAP 원본 그대로. 화면은 아래에서 임시 반영을 겹친 inventoryData 등을 쓴다.
+  const [inventoryDataSap, setInventoryData] = useState(() => {
     try { const s = safeStorage.getItem('pbk_inventory'); return s ? JSON.parse(s) : []; } catch { return []; }
   });
-  const [qStockData, setQStockData] = useState(() => {
+  const [qStockDataSap, setQStockData] = useState(() => {
     const saved = safeStorage.getItem('pbk_qstock');
     return safeParse(saved, []);
   });
@@ -2655,7 +2852,7 @@ export default function PBKWarehouseSystem() {
   const [uploadError, setUploadError] = useState(null);
   
   // Open PO 데이터 (발주 진행 중인 자재)
-  const [openPOData, setOpenPOData] = useState(() => {
+  const [openPODataSap, setOpenPOData] = useState(() => {
     const saved = safeStorage.getItem('pbk_open_po');
     return safeParse(saved, []);
   });
@@ -2665,12 +2862,12 @@ export default function PBKWarehouseSystem() {
   // Open PO 원본 행별 데이터 (PO별 개별 항목)
   // localStorage에 저장하지 않음 — MB급 대용량이라 5MB 쿼터를 잠식해 다른 데이터(키팅 등)
   // 저장 실패를 유발했음. 매 로드 시 Excel에서 재파싱한다.
-  const [openPORawItems, setOpenPORawItems] = useState([]);
+  const [openPORawItemsSap, setOpenPORawItems] = useState([]);
   const [showOpenPOModal, setShowOpenPOModal] = useState(false);
   const [openPOError, setOpenPOError] = useState(null);
   
   // Delivery Data (납품 예정)
-  const [deliveryData, setDeliveryData] = useState(() => {
+  const [deliveryDataSap, setDeliveryData] = useState(() => {
     try { const s = safeStorage.getItem('pbk_delivery_data'); return s ? JSON.parse(s) : []; } catch { return []; }
   });
   const [deliveryLastUpdated, setDeliveryLastUpdated] = useState(() => {
@@ -2687,6 +2884,29 @@ export default function PBKWarehouseSystem() {
   // 협력업체 담당자 편집기
   // 세금계산서 발행 요청 메일 (업체 앞) — 초안만 만들고 발송은 사람이
   const [taxFlow, setTaxFlow] = useState({ pending: [], mismatch: [], done: [] });
+  // ── 임시 반영 (계산은 파일 위쪽 interim* 도우미) ──
+  //   pendingGr : 세금계산서 요청 메일을 보낸 건 = SAP 입고처리를 마친 건의 품목·수량
+  //   pendingUd : U/D 요청 메일 (MIGO 서버가 받은편지함에서 읽어 /api/ud 로 준다)
+  const [pendingGr, setPendingGr] = useState(() => safeParse(safeStorage.getItem('pbk_pending_gr'), []));
+  const [pendingUd, setPendingUd] = useState(() => safeParse(safeStorage.getItem('pbk_pending_ud'), []));
+  const [interimOpen, setInterimOpen] = useState(false);
+  // SAP 파일 시각(GitHub 커밋 epoch). 이보다 앞선 기록은 이미 SAP 숫자에 들어 있다.
+  // 원본 배열이 바뀔 때(= 새 파일을 읽었을 때) 다시 읽는다.
+  const stockEpoch = useMemo(() => readSapEpoch('stock'), [inventoryDataSap, qStockDataSap]);
+  const delEpoch = useMemo(() => readSapEpoch('del'), [deliveryDataSap, openPORawItemsSap, openPODataSap]);
+  const inventoryData = useMemo(() => applyInterimToInventory(inventoryDataSap, pendingGr, stockEpoch,
+      (m) => (openPODataSap || []).find(p => String(p.material) === m) || null),
+    [inventoryDataSap, pendingGr, stockEpoch, openPODataSap]);
+  const openPORawItems = useMemo(() => applyInterimToRaw(openPORawItemsSap, pendingGr, delEpoch, 'qty'),
+    [openPORawItemsSap, pendingGr, delEpoch]);
+  const deliveryData = useMemo(() => applyInterimToRaw(deliveryDataSap, pendingGr, delEpoch, 'remainQty'),
+    [deliveryDataSap, pendingGr, delEpoch]);
+  const openPOData = useMemo(() => applyInterimToOpenPO(openPODataSap, pendingGr, delEpoch),
+    [openPODataSap, pendingGr, delEpoch]);
+  const udPlan = useMemo(() => planInterimUd(qStockDataSap, pendingUd, stockEpoch),
+    [qStockDataSap, pendingUd, stockEpoch]);
+  const qStockData = useMemo(() => applyInterimToQStock(qStockDataSap, udPlan.used),
+    [qStockDataSap, udPlan]);
   // 월마감 묶음에서 펼쳐 둔 것. 묶음은 명세서가 여러 장이라 한 줄로는 안이 안 보인다.
   const [openBatches, setOpenBatches] = useState(() => new Set());
   const toggleBatch = (k) => setOpenBatches(prev => {
@@ -3843,6 +4063,8 @@ export default function PBKWarehouseSystem() {
         // 손으로 적은 것들 — 다른 PC 에서 적은 게 새로고침 없이 바로 보이게
         pbk_adjust_notes: setAdjustNotes,
         pbk_adjust_kinds: setAdjustKinds,
+        pbk_pending_gr: setPendingGr,
+        pbk_pending_ud: setPendingUd,
       };
 
       for (const key of SYNC_KEYS) {
@@ -5027,6 +5249,184 @@ export default function PBKWarehouseSystem() {
     safeStorage.setItem('pbk_tax_requested', JSON.stringify([...next]));
     safeStorage.setItem('pbk_tax_requested_at', JSON.stringify(at));
   };
+
+  // 세금계산서 요청 = SAP 입고처리를 마쳤다는 신호. 그 건의 품목·수량을 임시 반영 기록으로 둔다.
+  //  - 명세서가 아직 미처리(또는 금액 불일치) 폴더에 있으면 매번 최신 분석으로 다시 채운다.
+  //    재분석·수동편집으로 품번을 바로잡으면 기록도 따라 바뀐다 (2026-12 미스미 KB0125 건).
+  //  - 입고완료로 넘어가 분석 파일이 지워지면 마지막으로 본 내용을 그대로 쓴다.
+  //  - ZBIN·ME2N 이 둘 다 기록 뒤에 새로 올라왔으면 버린다 — SAP 숫자에 이미 들어 있다.
+  useEffect(() => {
+    const live = new Map();
+    ['pending', 'mismatch'].forEach(t => (taxFlow?.[t] || []).forEach(g => {
+      if (g && g.delivery && g.po_number && !live.has(g.po_number)) live.set(g.po_number, g);
+    }));
+    ['pending_batches', 'mismatch_batches'].forEach(t => (taxFlow?.[t] || []).forEach(b => {
+      const k = b && b.batch ? `batch:${b.batch}` : '';
+      if (k && !live.has(k)) live.set(k, b);
+    }));
+    // 요청 시각이 지금 명세서보다 앞서면 지난 건의 요청이다 (같은 PO 로 새 명세서가 온 경우)
+    const reqCurrent = (key, e) => {
+      const at = taxRequestedAt[key];
+      if (!at) return false;
+      const docMs = (e?.delivery?.mtime || 0) * 1000;
+      return !docMs || new Date(at).getTime() >= docMs;
+    };
+    const stockE = readSapEpoch('stock');
+    const delE = readSapEpoch('del');
+    const stale = (at) => at <= stockE && at <= delE;
+    const prev = Array.isArray(pendingGr) ? pendingGr : [];
+    const have = new Set(prev.map(r => r.key));
+    const next = [];
+    prev.forEach(rec => {
+      if (stale(rec.at)) return;                                  // SAP 가 다 따라왔다
+      const e = live.get(rec.key);
+      const asked = taxRequestedPOs.has(rec.key);
+      if (!asked && e) return;                                    // '대기로' 되돌렸다
+      if (e && asked && reqCurrent(rec.key, e)) {
+        const { lines, skipped } = interimGrLinesOf(e);
+        next.push({ ...rec, lines, skipped, live: true, vendor: e.vendor || rec.vendor || '',
+                    label: e.batch ? `${e.batch} 묶음` : (e.delivery?.name || e.delivery?.filename || rec.label) });
+      } else {
+        next.push({ ...rec, live: false });                       // 분석 파일이 사라졌다 — 마지막 내용 유지
+      }
+    });
+    live.forEach((e, key) => {
+      if (have.has(key) || !taxRequestedPOs.has(key) || !reqCurrent(key, e)) return;
+      const at = new Date(taxRequestedAt[key]).getTime();
+      if (!at || stale(at)) return;
+      const { lines, skipped } = interimGrLinesOf(e);
+      if (!lines.length && !skipped.length) return;
+      next.push({ key, at, vendor: e.vendor || '',
+                  label: e.batch ? `${e.batch} 묶음` : (e.delivery?.name || e.delivery?.filename || key),
+                  lines, skipped, live: true });
+    });
+    const str = JSON.stringify(next);
+    if (str !== JSON.stringify(prev)) {
+      setPendingGr(next);
+      safeStorage.setItem('pbk_pending_gr', str);
+    }
+  }, [taxFlow, taxRequestedPOs, taxRequestedAt, pendingGr, inventoryDataSap, deliveryDataSap]);
+
+  // 사람이 '이건 반영하지 마' 를 누른 것 (이미 SAP 에 들어갔는데 기록이 남은 경우 등)
+  const toggleInterimGr = (key) => setPendingGr(prev => {
+    const next = (prev || []).map(r => r.key === key ? { ...r, dismissed: !r.dismissed } : r);
+    safeStorage.setItem('pbk_pending_gr', JSON.stringify(next));
+    return next;
+  });
+  const toggleInterimUd = (id) => setPendingUd(prev => {
+    const next = (prev || []).map(r => r.id === id ? (r.dismissed ? (({ dismissed, ...x }) => x)(r) : { ...r, dismissed: true }) : r);
+    safeStorage.setItem('pbk_pending_ud', JSON.stringify(next));
+    return next;
+  });
+
+  // 임시 반영 현황 — Inventory·Delivery·수입검사 화면 위에 같은 것을 띄운다.
+  //   무엇이 SAP 숫자가 아닌지 한눈에 보이게 하고, 반영하지 못한 줄(이유 포함)도 숨기지 않는다.
+  const renderInterimPanel = (focus) => {
+    const grs = (pendingGr || []).filter(r => !(r.at <= stockEpoch && r.at <= delEpoch));
+    const uds = (pendingUd || []).filter(r => (r.at_ms || 0) > stockEpoch);
+    if (!grs.length && !uds.length) return null;
+    const ago = (ms) => {
+      const m = Math.floor((Date.now() - ms) / 60000);
+      if (m < 60) return `${Math.max(m, 0)}분 전`;
+      if (m < 1440) return `${Math.floor(m / 60)}시간 전`;
+      return `${Math.floor(m / 1440)}일 전`;
+    };
+    const udOk = udPlan.plan.filter(p => p.ok).length;
+    const udBad = udPlan.plan.filter(p => !p.ok).length
+      + uds.filter(r => !r.dismissed).reduce((n, r) => n + (r.status !== 'ok' ? 1 : 0) + (r.dropped || []).length, 0);
+    const grLines = grs.filter(r => !r.dismissed).reduce((n, r) => n + (r.lines || []).length, 0);
+    const grSkip = grs.filter(r => !r.dismissed).reduce((n, r) => n + (r.skipped || []).length, 0);
+    const warn = udBad + grSkip;
+    return (
+      <div className={`rounded-xl border ${warn ? 'border-amber-300 bg-amber-50/60' : 'border-violet-200 bg-violet-50/50'} text-sm`}>
+        <button onClick={() => setInterimOpen(v => !v)}
+          className="w-full flex items-center gap-2 px-4 py-2.5 text-left flex-wrap">
+          <span className={`text-[10px] transition-transform ${interimOpen ? 'rotate-90' : ''}`}>▶</span>
+          <span className="font-semibold text-gray-800">⏳ SAP 반영 전 임시 수량</span>
+          {grs.length > 0 && <span className="text-[11px] px-1.5 py-0.5 rounded bg-violet-100 text-violet-700">입고처리 {grs.length}건 · {grLines}품목</span>}
+          {uds.length > 0 && <span className="text-[11px] px-1.5 py-0.5 rounded bg-teal-100 text-teal-700">U/D 요청 {uds.length}건 · {udOk}품목</span>}
+          {warn > 0 && <span className="text-[11px] px-1.5 py-0.5 rounded bg-amber-200 text-amber-800 font-semibold">반영 못 함 {warn}줄</span>}
+          <span className="ml-auto text-[11px] text-gray-500">
+            다음 ZBIN·ME2N 이 올라오면 자동으로 빠집니다
+          </span>
+        </button>
+        {interimOpen && (
+          <div className="px-4 pb-3 space-y-3">
+            {grs.map(r => (
+              <div key={r.key} className={`rounded-lg border bg-white p-2.5 ${r.dismissed ? 'opacity-50' : ''}`}>
+                <div className="flex items-center gap-2 flex-wrap text-xs">
+                  <span className="px-1.5 py-0.5 rounded bg-violet-100 text-violet-700 font-semibold">입고처리</span>
+                  <span className="font-semibold text-gray-800">{r.vendor || '(업체 미상)'}</span>
+                  <span className="text-gray-400 font-mono truncate max-w-[280px]" title={r.label}>{r.label}</span>
+                  <span className="text-gray-500">세금계산서 요청 {ago(r.at)}</span>
+                  {!r.live && <span className="text-[10px] px-1 rounded bg-gray-100 text-gray-500"
+                    title="명세서가 입고완료로 넘어가 분석 파일이 지워졌습니다. 마지막으로 읽은 품목·수량을 씁니다.">입고완료로 이동됨</span>}
+                  <span className="text-[10px] text-gray-400">
+                    재고 {r.at > stockEpoch ? '반영중' : 'SAP 반영됨'} · 미입고 {r.at > delEpoch ? '반영중' : 'SAP 반영됨'}
+                  </span>
+                  <button onClick={() => toggleInterimGr(r.key)}
+                    className="ml-auto text-[11px] px-2 py-0.5 rounded border border-gray-300 text-gray-600 hover:bg-gray-100"
+                    title={r.dismissed ? '다시 반영합니다' : '이 건은 임시 반영하지 않습니다 (이미 SAP 에 들어갔는데 남아 있는 경우 등)'}>
+                    {r.dismissed ? '다시 반영' : '반영 해제'}
+                  </button>
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {(r.lines || []).map((l, i) => (
+                    <span key={i} className="text-[11px] px-1.5 py-0.5 rounded bg-violet-50 border border-violet-100 text-gray-700 font-mono">
+                      {l.material} <b className="text-violet-700">+{l.qty}</b> <span className="text-gray-400">PO {l.po}</span>
+                    </span>
+                  ))}
+                  {(r.skipped || []).map((l, i) => (
+                    <span key={'s' + i} className="text-[11px] px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-mono"
+                      title="수량에 넣지 않았습니다. 품번·PO 를 확인하신 뒤 재분석하거나 수동편집하면 다시 계산됩니다.">
+                      {l.material || '?'} {l.qty} — {l.why}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ))}
+            {uds.map(r => {
+              const rows = udPlan.plan.filter(p => p.rec.id === r.id);
+              return (
+                <div key={r.id} className={`rounded-lg border bg-white p-2.5 ${r.dismissed ? 'opacity-50' : ''}`}>
+                  <div className="flex items-center gap-2 flex-wrap text-xs">
+                    <span className="px-1.5 py-0.5 rounded bg-teal-100 text-teal-700 font-semibold">U/D 요청</span>
+                    <span className="font-semibold text-gray-800">{r.subject}</span>
+                    <span className="text-gray-500">메일 {ago(r.at_ms)}</span>
+                    {r.status !== 'ok' && <span className="text-[10px] px-1 rounded bg-red-100 text-red-700 font-semibold">못 읽음 — {r.error}</span>}
+                    <button onClick={() => toggleInterimUd(r.id)}
+                      className="ml-auto text-[11px] px-2 py-0.5 rounded border border-gray-300 text-gray-600 hover:bg-gray-100">
+                      {r.dismissed ? '다시 반영' : '반영 해제'}
+                    </button>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {r.dismissed
+                      ? (r.rows || []).map((row, i) => (
+                          <span key={i} className="text-[11px] px-1.5 py-0.5 rounded bg-gray-50 border border-gray-200 text-gray-500 font-mono">{row.material} {row.qty}</span>))
+                      : rows.map((p, i) => (
+                          <span key={i} title={p.ok ? `PO ${p.row.po} · 검사로트 ${p.row.lot}` : p.why}
+                            className={`text-[11px] px-1.5 py-0.5 rounded border font-mono ${p.ok
+                              ? 'bg-teal-50 border-teal-100 text-gray-700' : 'bg-amber-50 border-amber-200 text-amber-800'}`}>
+                            {p.row.material} <b className={p.ok ? 'text-teal-700' : ''}>{p.ok ? `Q −${p.row.qty}` : p.row.qty}</b>{!p.ok && ` — ${p.why}`}
+                          </span>))}
+                    {(r.dropped || []).map((d, i) => (
+                      <span key={'d' + i} className="text-[11px] px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-mono">
+                        {d.material || '?'} — 읽다 버림: {d.why}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+            <p className="text-[11px] text-gray-500 leading-relaxed">
+              SAP 원본 숫자는 바꾸지 않았습니다 — 화면에만 겹쳐 보여줍니다. 입고처리는 PO 가 확실히 대조된 줄만,
+              U/D 는 지금 Q재고에 있고 수량이 넘지 않는 줄만 반영합니다. 숫자 옆 ⏳ 표시에 마우스를 올리면 SAP 기준 숫자가 보입니다.
+            </p>
+          </div>
+        )}
+      </div>
+    );
+  };
   const [migoReportVendor, setMigoReportVendor] = useState(null);   // expanded vendor in report
   const [migoMonthFilter, setMigoMonthFilter]     = useState('');   // 'YYYY-MM' for history month filter
   const [migoLastUpdated, setMigoLastUpdated] = useState(null);
@@ -5143,6 +5543,24 @@ export default function PBKWarehouseSystem() {
   }, [MIGO_API]);
   // ────────────────────────────────────────────────────────
 
+  // 서버가 읽은 U/D 요청 메일을 받아 둔다. 사람이 '해제' 한 표시는 유지한다.
+  const mergeUd = useCallback((items) => {
+    if (!Array.isArray(items)) return;
+    setPendingUd(prev => {
+      const dis = new Set((prev || []).filter(r => r.dismissed).map(r => r.id));
+      const stockE = readSapEpoch('stock');
+      const next = items
+        .filter(r => (r.at_ms || 0) > stockE)          // 이미 ZBIN 에 들어간 건 들고 있지 않는다
+        .map(r => ({ id: r.id, at_ms: r.at_ms, received: r.received, subject: r.subject,
+                     status: r.status, error: r.error || '', rows: r.rows || [], dropped: r.dropped || [],
+                     ...(dis.has(r.id) ? { dismissed: true } : {}) }));
+      const str = JSON.stringify(next);
+      if (str === JSON.stringify(prev || [])) return prev;
+      safeStorage.setItem('pbk_pending_ud', str);
+      return next;
+    });
+  }, []);
+
   const fetchMigoData = useCallback(async () => {
     try {
       const [invRes, histRes, taxRes] = await Promise.all([
@@ -5155,6 +5573,9 @@ export default function PBKWarehouseSystem() {
         fetch(`${MIGO_API}/api/alerts`, { signal: AbortSignal.timeout(1500) })
           .then(r => r.ok ? r.json() : null)
           .then(d => { if (d) setMigoAlerts(d); }).catch(() => {}),
+        fetch(`${MIGO_API}/api/ud`, { signal: AbortSignal.timeout(2500) })
+          .then(r => r.ok ? r.json() : null)
+          .then(d => { if (d) mergeUd(d.items); }).catch(() => {}),
       ]);
       if (invRes.ok && histRes.ok && taxRes.ok) {
         setMigoInvoices(await invRes.json());
@@ -5166,7 +5587,7 @@ export default function PBKWarehouseSystem() {
     } catch {
       setMigoServerOnline(false);
     }
-  }, [MIGO_API]);
+  }, [MIGO_API, mergeUd]);
 
   const triggerMigoGR = async (invId) => {
     try {
@@ -5282,6 +5703,22 @@ export default function PBKWarehouseSystem() {
     const interval = setInterval(fetchMigoData, 5000);
     return () => clearInterval(interval);
   }, [activeTab, fetchMigoData]);
+
+  // 임시 반영은 Delivery·Inventory 등 다른 탭에서 보인다. 위 갱신은 MIGO·세금계산서 탭에서만
+  // 돌아서, 다른 탭에 있으면 U/D 메일이 와도 반영되지 않았다. 여기서 1분마다 가볍게 받는다.
+  useEffect(() => {
+    if (activeTab === 'migo' || activeTab === 'taxinvoice') return;
+    let alive = true;
+    const pull = () => {
+      fetch(`${MIGO_API}/api/ud`, { signal: AbortSignal.timeout(2500) })
+        .then(r => r.ok ? r.json() : null).then(d => { if (alive && d) mergeUd(d.items); }).catch(() => {});
+      fetch(`${MIGO_API}/api/taxflow`, { signal: AbortSignal.timeout(4000) })
+        .then(r => r.ok ? r.json() : null).then(d => { if (alive && d && d.pending) setTaxFlow(d); }).catch(() => {});
+    };
+    pull();
+    const t = setInterval(pull, 60000);
+    return () => { alive = false; clearInterval(t); };
+  }, [activeTab, MIGO_API, mergeUd]);
 
   // 서버 생존 확인은 탭과 무관하게 돈다.
   // 위 효과는 MIGO·세금계산서 탭에서만 돌아서, 다른 탭에서는 migoServerOnline 이
@@ -6288,7 +6725,8 @@ export default function PBKWarehouseSystem() {
       tempHumidityData, tempHumidityRecorder, weightData,
       customBomData, subComponentBomData, bomLastUpdated,
       notifications, previousStats,
-      inventoryData, openPOData, openPORawItems, deliveryData, deliveryLastUpdated, qStockData]);
+      inventoryDataSap, openPODataSap, openPORawItemsSap, deliveryDataSap, deliveryLastUpdated, qStockDataSap,
+      pendingGr, pendingUd]);
 
   // ──── 읽기 전용 PC: 5분마다 GitHub에서 최신 데이터 자동 로드 ────
   useEffect(() => {
@@ -6341,7 +6779,7 @@ export default function PBKWarehouseSystem() {
       const backupPayload = {
         version: '1.2',
         exportDate: now.toISOString(),
-        inventory: inventoryData,
+        inventory: inventoryDataSap,
         weightData,
         pickCycles,
         receiveCycles,
@@ -6351,7 +6789,7 @@ export default function PBKWarehouseSystem() {
         lastUpdated,
         tempHumidityData,
         tempHumidityRecorder,
-        openPOData,
+        openPOData: openPODataSap,
         openPOLastUpdated,
         customBomData,
         bomLastUpdated
@@ -11743,7 +12181,7 @@ function saveHtml(){
     const exportData = {
       version: '1.2',
       exportDate: new Date().toISOString(),
-      inventory: inventoryData,
+      inventory: inventoryDataSap,
       weightData: weightData,
       pickCycles: pickCycles,
       receiveCycles: receiveCycles,
@@ -11753,7 +12191,7 @@ function saveHtml(){
       lastUpdated: lastUpdated,
       tempHumidityData: tempHumidityData,
       tempHumidityRecorder: tempHumidityRecorder,
-      openPOData: openPOData,
+      openPOData: openPODataSap,
       openPOLastUpdated: openPOLastUpdated,
       customBomData: customBomData,
       bomLastUpdated: bomLastUpdated
@@ -11771,7 +12209,7 @@ function saveHtml(){
     }
     const updatedDate = lastUpdated || new Date().toLocaleString('ko-KR');
     // 직접 JSON 삽입 (백틱/달러중괄호 없음 확인됨)
-    const invJson = JSON.stringify(inventoryData);
+    const invJson = JSON.stringify(inventoryDataSap);
     let layoutJson = 'null';
     try { const s = safeStorage.getItem('pbk_v9'); if(s) layoutJson = s; } catch(e) {}
 
@@ -15044,6 +15482,7 @@ function reset(){cq='';ip.value='';ip.focus();document.getElementById('ct').inne
         {/* Inventory List */}
         {activeTab === 'inventory' && inventoryData.length > 0 && (
           <div className="space-y-4">
+            {renderInterimPanel('inv')}
             {/* 검색/필터 - 모바일 최적화 */}
             <div className="bg-white rounded-xl shadow-sm p-4">
               <div className="flex flex-col sm:flex-row gap-3">
@@ -15309,6 +15748,7 @@ function reset(){cq='';ip.value='';ip.focus();document.getElementById('ct').inne
                           <td className="px-4 py-2 text-center text-xs">{getRackId(item.bin)}</td>
                           <td className="px-4 py-2 text-center font-medium">
                             {item.stock?.toLocaleString()}
+                            <InterimTag n={item.interimGr} kind="gr" sap={item.sapStock} unit={item.unit} />
                             {/* 단위를 안 보여주면 MM·MG 자재를 EA 로 오해한다 (712055 는 124,495MM = 약 124m) */}
                             {item.unit && item.unit.toUpperCase() !== 'EA' ? (
                               <span className="ml-1 text-[10px] px-1 py-0.5 rounded bg-amber-100 text-amber-700 font-semibold">{item.unit}</span>
@@ -15355,7 +15795,7 @@ function reset(){cq='';ip.value='';ip.focus();document.getElementById('ct').inne
                     </div>
                     <div className="flex justify-between items-center pt-2 border-t">
                       <span className="text-xs text-gray-500">랙 {getRackId(item.bin)}</span>
-                      <span className="text-lg font-bold text-indigo-600">{item.stock?.toLocaleString()} {item.unit}</span>
+                      <span className="text-lg font-bold text-indigo-600">{item.stock?.toLocaleString()} {item.unit}<InterimTag n={item.interimGr} kind="gr" sap={item.sapStock} unit={item.unit} /></span>
                     </div>
                   </div>
                 ))}
@@ -16451,6 +16891,7 @@ ${getElapsedTimeDetail(deliveryLastUpdated)}`}>
 
           return (
           <div className="space-y-6">
+            {renderInterimPanel('del')}
             {/* 헤더 */}
             <div className="flex justify-between items-center flex-wrap gap-2">
               <div>
@@ -16915,7 +17356,7 @@ ${getElapsedTimeDetail(deliveryLastUpdated)}`}>
                                       <td className="py-1.5 text-xs font-bold text-right pl-4 text-gray-800 whitespace-nowrap tabular-nums">
                                         {d.unitPrice ? won(d.unitPrice * (d.qty || 0), d.currency) : <span className="text-gray-300 font-normal">-</span>}
                                       </td>
-                                      <td className="py-1.5 text-xs font-bold text-right pl-4 whitespace-nowrap">{d.qty} {d.unit}</td>
+                                      <td className="py-1.5 text-xs font-bold text-right pl-4 whitespace-nowrap">{d.qty} {d.unit}<InterimTag n={d.interimGr} kind="gr" sap={d.sapQty} unit={d.unit} /></td>
                                       <td className="py-1.5 text-xs font-bold text-right pl-4 pr-3 whitespace-nowrap">
                                         {stock > 0
                                           ? <span className="text-blue-600">{stock.toLocaleString()} {unitOf(d.material)}</span>
@@ -17050,6 +17491,7 @@ ${getElapsedTimeDetail(deliveryLastUpdated)}`}>
                           </td>
                           <td className="py-1.5 text-xs font-bold text-right pl-4 whitespace-nowrap">
                             {d.qty} {d.unit}
+                            <InterimTag n={d.interimGr} kind="gr" sap={d.sapQty} unit={d.unit} />
                             {d.receivedQty > 0 && d.orderQty > 0 && (
                               <span className="block text-[10px] font-normal text-emerald-600">입고 {d.receivedQty}/{d.orderQty}</span>
                             )}
@@ -17864,7 +18306,7 @@ ${lines}
                               <td className="px-3 py-2 font-mono text-xs font-semibold">{item.material}</td>
                               <td className="px-3 py-2 text-xs truncate" style={{maxWidth:'200px'}} title={item.description}>{item.description}</td>
                               <td className="px-3 py-2 text-xs">{item.bin}</td>
-                              <td className="px-3 py-2 text-right text-xs font-medium">{(item.stock || 0).toLocaleString()} {item.unit}</td>
+                              <td className="px-3 py-2 text-right text-xs font-medium">{(item.stock || 0).toLocaleString()} {item.unit}<InterimTag n={item.interimUd} kind="ud" sap={item.sapStock} unit={item.unit} /></td>
                               <td className="px-2 py-2 text-center text-xs text-gray-500">{item.grDate || '-'}</td>
                               <td className="px-2 py-2 text-right text-xs font-medium">
                                 {(() => {
