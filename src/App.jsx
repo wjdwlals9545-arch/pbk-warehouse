@@ -8184,61 +8184,42 @@ export default function PBKWarehouseSystem() {
 
   const subComponentUnits = calculateSubComponentUnits();
 
-  // 병목 자재 카드 렌더링 헬퍼
-  const renderBottleneckCard = (bottleneckMat, avail, reqQty, type) => {
-    const desc = inventoryData.find(i => i.material === bottleneckMat)?.description || '';
-    // Open PO 확인
-    const poItems = (Array.isArray(openPORawItems) ? openPORawItems : [])
-      .filter(po => String(po.material) === String(bottleneckMat) && (po.qty || 0) > 0);
-    const totalPOQty = poItems.reduce((s, po) => s + (po.qty || 0), 0);
-    // 납기별 '아직 안 들어온' 수량. 총 PO 수량과 가장 빠른 날짜만 나란히 두면
-    // 그 수량이 그 날 통째로 오는 것처럼 읽힌다 — 날짜마다 남은 수량을 같이 적는다.
-    // 다 입고된 납기일이 가장 빠른 날짜로 뽑히지 않도록 remainQty 로 먼저 거른다.
-    const openDel = (Array.isArray(deliveryData) ? deliveryData : [])
-      .filter(d => String(d.material) === String(bottleneckMat) && (d.remainQty || 0) > 0)
-      .sort((a, b) => (a.deliveryDate || '').localeCompare(b.deliveryDate || ''));
-    const nearestDel = openDel[0];
-    const nearQty = nearestDel ? (nearestDel.remainQty || 0) : 0;
-    const restQty = Math.max(0, totalPOQty - nearQty);
-    // 이 자재가 Q 에 걸린 수량. 창고엔 있는데 아직 못 쓰는 분량이라 같이 보여준다.
-    const qQty = qStockByMaterial[bottleneckMat] || 0;
-
-    const isQStock = type === 'qstock';
-    const borderColor = isQStock ? 'border-orange-200' : 'border-red-200';
-    const titleColor = isQStock ? 'text-orange-600' : 'text-red-600';
-    const title = isQStock ? '병목 자재 (Q Stock 영향)' : '🚨 병목 자재';
-
+  // 병목 자재 카드 — 이 대수에서 뭐가 막고 있는지만 적는다.
+  // 미입고 PO·납기일은 일부러 뺐다: 몇 대 만들 수 있나와 다음 납기는 다른 이야기인데
+  // 한 칸에 나란히 두니 서로를 설명하는 것처럼 읽혔다 (책임님 지적, 2026-12-04).
+  // rows: [{ label, units, material, avail, reqQty, exQ }]
+  const renderBottleneckCard = (rows) => {
+    const list = (rows || []).filter(r => r && r.material);
+    if (!list.length) return null;
     return (
-      <div className={`mt-1.5 pt-1.5 border-t border-dashed ${borderColor}`}>
-        <p className={`text-[10px] ${titleColor} font-bold mb-1`}>{title}</p>
-        <div className="bg-gray-50 rounded-md p-1.5 space-y-1">
-          <p className="text-[10px] text-gray-700 truncate font-medium">{bottleneckMat} <span className="text-gray-400 font-normal">{desc}</span></p>
-          <div className="flex justify-between items-center text-[10px]">
-            <span className={`font-bold ${avail <= 0 ? 'text-red-600' : 'text-blue-600'}`}>
-              {isQStock ? '가용' : '재고'}: {avail} EA
-              {qQty > 0 && (
-                <span className="text-orange-600 font-normal"> (Q {qQty.toLocaleString()} {isQStock ? '별도' : '포함'})</span>
-              )}
-            </span>
-            <span className="text-gray-500">필요: {reqQty} EA/대</span>
-          </div>
-          {totalPOQty > 0 ? (
-            <div className="flex justify-between items-center text-[10px] border-t border-gray-200 pt-0.5">
-              <span className="text-indigo-600 font-medium">📋 미입고 PO: {totalPOQty.toLocaleString()} EA</span>
-              {nearestDel ? (
-                <span className="text-emerald-600 font-medium">
-                  🚚 {nearestDel.deliveryDate} {nearQty.toLocaleString()} EA
-                  {restQty > 0 && (
-                    <span className="text-gray-400 font-normal"> +{restQty.toLocaleString()} 이후</span>
-                  )}
-                </span>
-              ) : (
-                <span className="text-gray-400">납기 미정</span>
-              )}
-            </div>
-          ) : (
-            <div className="text-[10px] text-red-500 font-medium border-t border-gray-200 pt-0.5">⚠️ Open PO 없음</div>
-          )}
+      <div className="mt-1.5 pt-1.5 border-t border-dashed border-gray-300">
+        <p className="text-[10px] text-gray-500 font-bold mb-1">🔎 병목 자재</p>
+        <div className="bg-gray-50 rounded-md p-1.5 space-y-1.5">
+          {list.map((r, idx) => {
+            const desc = inventoryData.find(i => i.material === r.material)?.description || '';
+            const qQty = qStockByMaterial[r.material] || 0;
+            return (
+              <div key={`${r.label}-${r.material}`} className={idx ? 'border-t border-gray-200 pt-1.5' : ''}>
+                <div className="flex justify-between items-center gap-1.5 text-[10px]">
+                  <span className={`font-bold whitespace-nowrap ${r.exQ ? 'text-orange-600' : 'text-gray-600'}`}>
+                    {r.label} {r.units}대
+                  </span>
+                  <span className="text-gray-700 truncate font-medium text-right">
+                    {r.material} <span className="text-gray-400 font-normal">{desc}</span>
+                  </span>
+                </div>
+                <div className="flex justify-between items-center text-[10px] mt-0.5">
+                  <span className={`font-bold ${r.avail <= 0 ? 'text-red-600' : 'text-blue-600'}`}>
+                    {r.exQ ? '가용' : '재고'}: {(r.avail || 0).toLocaleString()} EA
+                    {qQty > 0 && (
+                      <span className="text-orange-600 font-normal"> (Q {qQty.toLocaleString()} {r.exQ ? '별도' : '포함'})</span>
+                    )}
+                  </span>
+                  <span className="text-gray-500">필요: {r.reqQty} EA/대</span>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
     );
@@ -13897,32 +13878,26 @@ function reset(){cq='';ip.value='';ip.focus();document.getElementById('ct').inne
                             {(() => {
                               const bomToUse = customBomData || MODEL_BOM_DATA;
                               const modelBom = bomToUse[model] || {};
+                              if (!Object.keys(modelBom).length) return null;
                               const qExU = producibleUnitsExQ[model]?.units ?? prodInfo.units;
-                              // Total 0대일 때 전체 BOM 병목 표시
-                              if (prodInfo.units === 0 && Object.keys(modelBom).length > 0) {
+                              const rows = [];
+                              // Total — 대수를 계산한 루프가 남긴 병목을 그대로 쓴다 (숫자가 어긋날 일이 없다)
+                              const tb = prodInfo.bottleneck;
+                              if (tb) rows.push({ label: 'Total', units: prodInfo.units, material: tb.material, avail: tb.currentStock, reqQty: tb.requiredQty });
+                              // Q Stock 을 빼면 병목이 다른 자재로 옮겨가는 경우만 한 줄 더
+                              if (qStockData.length && qExU !== prodInfo.units) {
                                 let bn = null; let minU = Infinity;
                                 Object.entries(modelBom).forEach(([mat, reqQty]) => {
                                   if (reqQty <= 0) return;
                                   const avail = inventoryData.filter(i => i.material === mat).reduce((s, i) => s + (i.stock || 0), 0);
-                                  const u = Math.floor(avail / reqQty);
-                                  if (u < minU) { minU = u; bn = { material: mat, avail, reqQty }; }
+                                  const qQty = qStockByMaterial[mat] || 0;
+                                  if (qQty <= 0) return;
+                                  const u = Math.floor((avail - qQty) / reqQty);
+                                  if (u < minU) { minU = u; bn = { material: mat, avail: avail - qQty, reqQty }; }
                                 });
-                                if (bn) return renderBottleneckCard(bn.material, bn.avail, bn.reqQty, 'shortage');
+                                if (bn) rows.push({ label: 'Q제외', units: qExU, material: bn.material, avail: bn.avail, reqQty: bn.reqQty, exQ: true });
                               }
-                              // Q Stock 영향 병목 표시
-                              const modelQItems = qStockData.filter(q => q.material in modelBom);
-                              if (modelQItems.length === 0 || qExU === prodInfo.units) return null;
-                              let bn = null; let minU = Infinity;
-                              Object.entries(modelBom).forEach(([mat, reqQty]) => {
-                                if (reqQty <= 0) return;
-                                const avail = inventoryData.filter(i => i.material === mat).reduce((s, i) => s + (i.stock || 0), 0);
-                                const qQty = qStockByMaterial[mat] || 0;
-                                if (qQty <= 0) return;
-                                const u = Math.floor((avail - qQty) / reqQty);
-                                if (u < minU) { minU = u; bn = { material: mat, avail: avail - qQty, reqQty }; }
-                              });
-                              if (!bn) return null;
-                              return renderBottleneckCard(bn.material, bn.avail, bn.reqQty, 'qstock');
+                              return renderBottleneckCard(rows);
                             })()}
                           </div>
                         </div>
@@ -14009,32 +13984,26 @@ function reset(){cq='';ip.value='';ip.focus();document.getElementById('ct').inne
                             {(() => {
                               const bomToUse = customBomData || MODEL_BOM_DATA;
                               const modelBom = bomToUse[model] || {};
+                              if (!Object.keys(modelBom).length) return null;
                               const qExU = producibleUnitsExQ[model]?.units ?? prodInfo.units;
-                              // Total 0대일 때 전체 BOM 병목 표시
-                              if (prodInfo.units === 0 && Object.keys(modelBom).length > 0) {
+                              const rows = [];
+                              // Total — 대수를 계산한 루프가 남긴 병목을 그대로 쓴다 (숫자가 어긋날 일이 없다)
+                              const tb = prodInfo.bottleneck;
+                              if (tb) rows.push({ label: 'Total', units: prodInfo.units, material: tb.material, avail: tb.currentStock, reqQty: tb.requiredQty });
+                              // Q Stock 을 빼면 병목이 다른 자재로 옮겨가는 경우만 한 줄 더
+                              if (qStockData.length && qExU !== prodInfo.units) {
                                 let bn = null; let minU = Infinity;
                                 Object.entries(modelBom).forEach(([mat, reqQty]) => {
                                   if (reqQty <= 0) return;
                                   const avail = inventoryData.filter(i => i.material === mat).reduce((s, i) => s + (i.stock || 0), 0);
-                                  const u = Math.floor(avail / reqQty);
-                                  if (u < minU) { minU = u; bn = { material: mat, avail, reqQty }; }
+                                  const qQty = qStockByMaterial[mat] || 0;
+                                  if (qQty <= 0) return;
+                                  const u = Math.floor((avail - qQty) / reqQty);
+                                  if (u < minU) { minU = u; bn = { material: mat, avail: avail - qQty, reqQty }; }
                                 });
-                                if (bn) return renderBottleneckCard(bn.material, bn.avail, bn.reqQty, 'shortage');
+                                if (bn) rows.push({ label: 'Q제외', units: qExU, material: bn.material, avail: bn.avail, reqQty: bn.reqQty, exQ: true });
                               }
-                              // Q Stock 영향 병목 표시
-                              const modelQItems = qStockData.filter(q => q.material in modelBom);
-                              if (modelQItems.length === 0 || qExU === prodInfo.units) return null;
-                              let bn = null; let minU = Infinity;
-                              Object.entries(modelBom).forEach(([mat, reqQty]) => {
-                                if (reqQty <= 0) return;
-                                const avail = inventoryData.filter(i => i.material === mat).reduce((s, i) => s + (i.stock || 0), 0);
-                                const qQty = qStockByMaterial[mat] || 0;
-                                if (qQty <= 0) return;
-                                const u = Math.floor((avail - qQty) / reqQty);
-                                if (u < minU) { minU = u; bn = { material: mat, avail: avail - qQty, reqQty }; }
-                              });
-                              if (!bn) return null;
-                              return renderBottleneckCard(bn.material, bn.avail, bn.reqQty, 'qstock');
+                              return renderBottleneckCard(rows);
                             })()}
                           </div>
                         </div>
@@ -14120,30 +14089,26 @@ function reset(){cq='';ip.value='';ip.focus();document.getElementById('ct').inne
                             {(() => {
                               const bomToUse = customBomData || MODEL_BOM_DATA;
                               const modelBom = bomToUse[model] || {};
+                              if (!Object.keys(modelBom).length) return null;
                               const qExU = producibleUnitsExQ[model]?.units ?? prodInfo.units;
-                              if (prodInfo.units === 0 && Object.keys(modelBom).length > 0) {
+                              const rows = [];
+                              // Total — 대수를 계산한 루프가 남긴 병목을 그대로 쓴다 (숫자가 어긋날 일이 없다)
+                              const tb = prodInfo.bottleneck;
+                              if (tb) rows.push({ label: 'Total', units: prodInfo.units, material: tb.material, avail: tb.currentStock, reqQty: tb.requiredQty });
+                              // Q Stock 을 빼면 병목이 다른 자재로 옮겨가는 경우만 한 줄 더
+                              if (qStockData.length && qExU !== prodInfo.units) {
                                 let bn = null; let minU = Infinity;
                                 Object.entries(modelBom).forEach(([mat, reqQty]) => {
                                   if (reqQty <= 0) return;
                                   const avail = inventoryData.filter(i => i.material === mat).reduce((s, i) => s + (i.stock || 0), 0);
-                                  const u = Math.floor(avail / reqQty);
-                                  if (u < minU) { minU = u; bn = { material: mat, avail, reqQty }; }
+                                  const qQty = qStockByMaterial[mat] || 0;
+                                  if (qQty <= 0) return;
+                                  const u = Math.floor((avail - qQty) / reqQty);
+                                  if (u < minU) { minU = u; bn = { material: mat, avail: avail - qQty, reqQty }; }
                                 });
-                                if (bn) return renderBottleneckCard(bn.material, bn.avail, bn.reqQty, 'shortage');
+                                if (bn) rows.push({ label: 'Q제외', units: qExU, material: bn.material, avail: bn.avail, reqQty: bn.reqQty, exQ: true });
                               }
-                              const modelQItems = qStockData.filter(q => q.material in modelBom);
-                              if (modelQItems.length === 0 || qExU === prodInfo.units) return null;
-                              let bn = null; let minU = Infinity;
-                              Object.entries(modelBom).forEach(([mat, reqQty]) => {
-                                if (reqQty <= 0) return;
-                                const avail = inventoryData.filter(i => i.material === mat).reduce((s, i) => s + (i.stock || 0), 0);
-                                const qQty = qStockByMaterial[mat] || 0;
-                                if (qQty <= 0) return;
-                                const u = Math.floor((avail - qQty) / reqQty);
-                                if (u < minU) { minU = u; bn = { material: mat, avail: avail - qQty, reqQty }; }
-                              });
-                              if (!bn) return null;
-                              return renderBottleneckCard(bn.material, bn.avail, bn.reqQty, 'qstock');
+                              return renderBottleneckCard(rows);
                             })()}
                           </div>
                         </div>
@@ -14324,23 +14289,39 @@ function reset(){cq='';ip.value='';ip.focus();document.getElementById('ct').inne
                                   </div>
                                 </div>
                                 {(() => {
-                                  // Total 0대일 때 병목 자재 표시
-                                  if (info.units === 0 && info.bottleneck) {
-                                    return renderBottleneckCard(info.bottleneck.material, info.bottleneck.currentStock, info.bottleneck.requiredQty, 'shortage');
+                                  // 몇 대에서 막혔는지 항상 보여준다 (전에는 0대일 때만 나왔다)
+                                  const bn = info.bottleneck;
+                                  const bnRows = [];
+                                  if (bn) bnRows.push({ label: 'Total', units: info.units, material: bn.material, avail: bn.currentStock, reqQty: bn.requiredQty });
+                                  // Q Stock 을 빼면 병목이 옮겨가는 경우만 한 줄 더 (모델 카드와 같은 계산)
+                                  const subBom = (subComponentBomData || {})[subComName] || {};
+                                  const subExU = subComponentUnitsExQ[subComName]?.units ?? info.units;
+                                  if (qStockData.length && subExU !== info.units) {
+                                    let qbn = null; let minU = Infinity;
+                                    Object.entries(subBom).forEach(([mat, reqQty]) => {
+                                      if (reqQty <= 0) return;
+                                      const avail = inventoryData.filter(i => i.material === mat).reduce((s, i) => s + (i.stock || 0), 0);
+                                      const qQty = qStockByMaterial[mat] || 0;
+                                      if (qQty <= 0) return;
+                                      const u = Math.floor((avail - qQty) / reqQty);
+                                      if (u < minU) { minU = u; qbn = { material: mat, avail: avail - qQty, reqQty }; }
+                                    });
+                                    if (qbn) bnRows.push({ label: 'Q제외', units: subExU, material: qbn.material, avail: qbn.avail, reqQty: qbn.reqQty, exQ: true });
                                   }
+                                  const bnCard = renderBottleneckCard(bnRows);
                                   const subQItems = qStockData.filter(q => q.material === subComName);
-                                  if (subQItems.length === 0) return null;
+                                  if (subQItems.length === 0) return bnCard;
                                   const totalQ = subQItems.reduce((s, q) => s + (q.stock || 0), 0);
                                   const totalStock = inventoryData.filter(i => i.material === subComName).reduce((s, i) => s + (i.stock || 0), 0);
                                   const avaExQ = totalStock - totalQ;
-                                  return (
+                                  return (<>{bnCard}
                                     <div className="mt-1.5 pt-1.5 border-t border-dashed border-orange-200">
                                       <div className="flex justify-between items-center text-[10px]">
                                         <span className={avaExQ <= 0 ? 'text-red-600 font-bold' : 'text-blue-600'}>Ava(Q제외): {avaExQ} EA</span>
                                         <span className="text-orange-600 font-bold">Q: {totalQ} EA</span>
                                       </div>
                                     </div>
-                                  );
+                                  </>);
                                 })()}
                               </div>
                             </div>
@@ -14442,23 +14423,39 @@ function reset(){cq='';ip.value='';ip.focus();document.getElementById('ct').inne
                                   </div>
                                 </div>
                                 {(() => {
-                                  // Total 0대일 때 병목 자재 표시
-                                  if (info.units === 0 && info.bottleneck) {
-                                    return renderBottleneckCard(info.bottleneck.material, info.bottleneck.currentStock, info.bottleneck.requiredQty, 'shortage');
+                                  // 몇 대에서 막혔는지 항상 보여준다 (전에는 0대일 때만 나왔다)
+                                  const bn = info.bottleneck;
+                                  const bnRows = [];
+                                  if (bn) bnRows.push({ label: 'Total', units: info.units, material: bn.material, avail: bn.currentStock, reqQty: bn.requiredQty });
+                                  // Q Stock 을 빼면 병목이 옮겨가는 경우만 한 줄 더 (모델 카드와 같은 계산)
+                                  const subBom = (subComponentBomData || {})[subComName] || {};
+                                  const subExU = subComponentUnitsExQ[subComName]?.units ?? info.units;
+                                  if (qStockData.length && subExU !== info.units) {
+                                    let qbn = null; let minU = Infinity;
+                                    Object.entries(subBom).forEach(([mat, reqQty]) => {
+                                      if (reqQty <= 0) return;
+                                      const avail = inventoryData.filter(i => i.material === mat).reduce((s, i) => s + (i.stock || 0), 0);
+                                      const qQty = qStockByMaterial[mat] || 0;
+                                      if (qQty <= 0) return;
+                                      const u = Math.floor((avail - qQty) / reqQty);
+                                      if (u < minU) { minU = u; qbn = { material: mat, avail: avail - qQty, reqQty }; }
+                                    });
+                                    if (qbn) bnRows.push({ label: 'Q제외', units: subExU, material: qbn.material, avail: qbn.avail, reqQty: qbn.reqQty, exQ: true });
                                   }
+                                  const bnCard = renderBottleneckCard(bnRows);
                                   const subQItems = qStockData.filter(q => q.material === subComName);
-                                  if (subQItems.length === 0) return null;
+                                  if (subQItems.length === 0) return bnCard;
                                   const totalQ = subQItems.reduce((s, q) => s + (q.stock || 0), 0);
                                   const totalStock = inventoryData.filter(i => i.material === subComName).reduce((s, i) => s + (i.stock || 0), 0);
                                   const avaExQ = totalStock - totalQ;
-                                  return (
+                                  return (<>{bnCard}
                                     <div className="mt-1.5 pt-1.5 border-t border-dashed border-orange-200">
                                       <div className="flex justify-between items-center text-[10px]">
                                         <span className={avaExQ <= 0 ? 'text-red-600 font-bold' : 'text-blue-600'}>Ava(Q제외): {avaExQ} EA</span>
                                         <span className="text-orange-600 font-bold">Q: {totalQ} EA</span>
                                       </div>
                                     </div>
-                                  );
+                                  </>);
                                 })()}
                               </div>
                             </div>
