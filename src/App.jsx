@@ -8191,11 +8191,17 @@ export default function PBKWarehouseSystem() {
     const poItems = (Array.isArray(openPORawItems) ? openPORawItems : [])
       .filter(po => String(po.material) === String(bottleneckMat) && (po.qty || 0) > 0);
     const totalPOQty = poItems.reduce((s, po) => s + (po.qty || 0), 0);
-    // Delivery date 확인
-    const delItems = (Array.isArray(deliveryData) ? deliveryData : [])
-      .filter(d => String(d.material) === String(bottleneckMat))
+    // 납기별 '아직 안 들어온' 수량. 총 PO 수량과 가장 빠른 날짜만 나란히 두면
+    // 그 수량이 그 날 통째로 오는 것처럼 읽힌다 — 날짜마다 남은 수량을 같이 적는다.
+    // 다 입고된 납기일이 가장 빠른 날짜로 뽑히지 않도록 remainQty 로 먼저 거른다.
+    const openDel = (Array.isArray(deliveryData) ? deliveryData : [])
+      .filter(d => String(d.material) === String(bottleneckMat) && (d.remainQty || 0) > 0)
       .sort((a, b) => (a.deliveryDate || '').localeCompare(b.deliveryDate || ''));
-    const nearestDel = delItems[0];
+    const nearestDel = openDel[0];
+    const nearQty = nearestDel ? (nearestDel.remainQty || 0) : 0;
+    const restQty = Math.max(0, totalPOQty - nearQty);
+    // 이 자재가 Q 에 걸린 수량. 창고엔 있는데 아직 못 쓰는 분량이라 같이 보여준다.
+    const qQty = qStockByMaterial[bottleneckMat] || 0;
 
     const isQStock = type === 'qstock';
     const borderColor = isQStock ? 'border-orange-200' : 'border-red-200';
@@ -8208,14 +8214,24 @@ export default function PBKWarehouseSystem() {
         <div className="bg-gray-50 rounded-md p-1.5 space-y-1">
           <p className="text-[10px] text-gray-700 truncate font-medium">{bottleneckMat} <span className="text-gray-400 font-normal">{desc}</span></p>
           <div className="flex justify-between items-center text-[10px]">
-            <span className={`font-bold ${avail <= 0 ? 'text-red-600' : 'text-blue-600'}`}>재고: {avail} EA</span>
+            <span className={`font-bold ${avail <= 0 ? 'text-red-600' : 'text-blue-600'}`}>
+              {isQStock ? '가용' : '재고'}: {avail} EA
+              {qQty > 0 && (
+                <span className="text-orange-600 font-normal"> (Q {qQty.toLocaleString()} {isQStock ? '별도' : '포함'})</span>
+              )}
+            </span>
             <span className="text-gray-500">필요: {reqQty} EA/대</span>
           </div>
           {totalPOQty > 0 ? (
             <div className="flex justify-between items-center text-[10px] border-t border-gray-200 pt-0.5">
-              <span className="text-indigo-600 font-medium">📋 PO: {totalPOQty.toLocaleString()} EA</span>
+              <span className="text-indigo-600 font-medium">📋 미입고 PO: {totalPOQty.toLocaleString()} EA</span>
               {nearestDel ? (
-                <span className="text-emerald-600 font-medium">🚚 {nearestDel.deliveryDate}</span>
+                <span className="text-emerald-600 font-medium">
+                  🚚 {nearestDel.deliveryDate} {nearQty.toLocaleString()} EA
+                  {restQty > 0 && (
+                    <span className="text-gray-400 font-normal"> +{restQty.toLocaleString()} 이후</span>
+                  )}
+                </span>
               ) : (
                 <span className="text-gray-400">납기 미정</span>
               )}
