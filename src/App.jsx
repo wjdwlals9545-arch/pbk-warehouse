@@ -19622,13 +19622,13 @@ ${lines}
                     {showKpiUploadGuide ? '업로드 방법 닫기' : '업로드 방법'}
                   </button>
                   )}
-                  {/* 데이터 시트 — 해석 없이 숫자만 담은 인쇄용 장(kpi_data.html).
-                      'PDF 저장'은 이 화면을 그대로 찍는 것이라 표가 잘리고 마우스를
-                      올려야 보이는 값은 안 나온다. 숫자만 필요할 때 쓴다.
+                  {/* 데이터 시트 — 같은 차트에 숨은 값(툴팁)까지 펼쳐 놓은 장(kpi_data.html).
+                      'PDF 저장'은 이 화면을 사진으로 찍는 것이라 넓은 표가 잘리고,
+                      마우스를 올려야 보이는 값은 담기지 않는다.
                       상대경로라 gh-pages 와 개발 서버 둘 다에서 열린다. */}
                   <button
                     onClick={() => window.open(`kpi_data.html?y=${kpiSelectedYear}`, '_blank', 'noopener')}
-                    title="GR Cancel · Inventory Adjust Cost 의 표·차트와 재고조정 사유 전문(구분·메모 포함)을 인쇄용으로 엽니다"
+                    title="이 화면과 같은 차트에, 툴팁에만 있던 월별 숫자와 재고조정 사유 전문(구분·메모 포함)을 펼쳐서 엽니다"
                     className="flex items-center gap-2 px-4 py-2 bg-white/20 hover:bg-white/30 rounded-lg transition text-white text-sm font-medium"
                   >
                     <FileSpreadsheet className="w-4 h-4" />
