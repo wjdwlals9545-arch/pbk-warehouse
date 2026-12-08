@@ -20625,9 +20625,9 @@ ${lines}
                                     </thead>
                                     <tbody>
                                       {[
-                                        { label: '증가 (712)',          key: 'up',          cls: 'text-sky-700 bg-sky-50' },
-                                        { label: '손실 (711)',          key: 'down',        cls: 'text-rose-700 bg-rose-50' },
-                                        { label: '누적 전체 = KPI 분자', key: 'cumVarAmt',   cls: 'text-amber-700 bg-amber-50', bold: true },
+                                        { label: 'Month 증가',          key: 'up',          cls: 'text-sky-700 bg-sky-50' },
+                                        { label: 'Month 손실',          key: 'down',        cls: 'text-rose-700 bg-rose-50' },
+                                        { label: '절대값 총 누적 금액',   key: 'cumVarAmt',   cls: 'text-amber-700 bg-amber-50', bold: true },
                                         { label: '누적 증가',            key: 'cumUpAmt',    cls: 'text-sky-700 bg-sky-50' },
                                         { label: '누적 손실',            key: 'cumDownAmt',  cls: 'text-rose-700 bg-rose-50' },
                                       ].map(r => (
