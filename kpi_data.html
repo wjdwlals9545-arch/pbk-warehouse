@@ -471,22 +471,20 @@
     var sUp=0, sDn=0, sAmt=0, sN=0;
     rows.forEach(function(x){
       var r = x.r, def = ADJ_KIND_MAP[x.kind.id];
-      var isCount = r.text === '(사유 미기재)' && x.mi === ANNUAL_COUNT_MONTH;
+
       sUp += r.up||0; sDn += r.down||0; sAmt += r.amt||0; sN += r.n||0;
-      out.push('<tr'+(isCount ? ' style="background:#f6f7f9;"' : '')+'>'
+      out.push('<tr>'
         + '<td class="c">'+x.mi+'월</td>'
         + '<td class="c">'+esc(r.reason||'-')+'</td>'
         + '<td class="c" style="font-size:10.5px;'+(def ? 'color:'+def.color+';background:'+def.bg+';font-weight:700;' : 'color:#aaa;')+'">'
           + esc(def ? def.label : '미지정') + '</td>'
-        + '<td class="txt">'+esc(r.text||'')
-          + (isCount ? ' <span style="font-size:10px;color:#666;background:#e6e8ec;border-radius:3px;padding:1px 4px;">연 1회 전수조사</span>' : '')
-          + '</td>'
+        + '<td class="txt">'+esc(r.text||'')+'</td>'
         + '<td>'+(r.up ? '<span class="pos">'+num(r.up)+'</span>' : '<span class="muted">0</span>')+'</td>'
         + '<td>'+(r.down ? '<span class="neg">'+num(r.down)+'</span>' : '<span class="muted">0</span>')+'</td>'
         + '<td><b>'+num(r.amt)+'</b></td>'
         + '<td class="c">'+(r.n||'-')+'</td>'
         + '<td class="txt" style="font-size:10px;">'+esc((r.mats||[]).join(', '))+'</td>'
-        + '<td class="txt" style="font-size:10px;'+(x.note ? '' : 'color:#bbb;')+'">'+esc(x.note || '— 메모 없음')+'</td></tr>');
+        + '<td class="txt" style="font-size:10px;">'+esc(x.note)+'</td></tr>');
     });
     out.push('<tr class="tot"><td class="c" colspan="4">'+year+'년 합계</td>'
       + '<td>'+num(sUp)+'</td><td>'+num(sDn)+'</td><td>'+num(sAmt)+'</td>'
