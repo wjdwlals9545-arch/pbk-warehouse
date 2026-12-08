@@ -65,7 +65,8 @@
   th,td{border:1px solid var(--line);padding:4px 6px;text-align:right;white-space:nowrap;}
   th{background:var(--soft);font-weight:700;text-align:center;}
   td.rl,th.rl{text-align:left;white-space:nowrap;background:#fbfbfc;font-weight:700;}
-  td.txt{text-align:left;white-space:normal;word-break:break-all;font-weight:400;}
+  /* 한글은 break-all 로 끊으면 낱말 한가운데가 잘린다 — 띄어쓰기에서만 접는다 */
+  td.txt{text-align:left;white-space:normal;word-break:keep-all;overflow-wrap:break-word;font-weight:400;}
   td.c{text-align:center;}
   .muted{color:#aaa;}
   .pos{color:var(--up);} .neg{color:var(--down);}
@@ -118,8 +119,11 @@
 (function(){
   'use strict';
 
-  var GH = 'https://raw.githubusercontent.com/wjdwlals9545-arch/pbk-warehouse/main/public/data/kpi_auto.json';
+  var RAW = 'https://raw.githubusercontent.com/wjdwlals9545-arch/pbk-warehouse/main/public/data/';
+  var GH = RAW + 'kpi_auto.json';
   var LOCAL = 'data/kpi_auto.json';          // gh-pages 에 같이 올라가 있는 사본
+  var GH_STATE = RAW + 'dashboard_state.json';
+  var LOCAL_STATE = 'data/dashboard_state.json';
 
   // ── 대시보드와 같은 점수표 (App.jsx KPI_SCORE_TABLE) ──────────
   var SCORE = {
@@ -139,6 +143,37 @@
   function scoreCls(s){
     if (s === null) return 's-none';
     return s >= 80 ? 's-good' : s >= 60 ? 's-warn' : 's-bad';
+  }
+
+  // ── 구분(실물/품번/발주외) — App.jsx ADJ_KINDS·guessAdjKind 와 같은 식 ──
+  // 구분과 메모는 kpi_auto.json 에 없다. 사람이 대시보드에서 손으로 적은 것이라
+  // dashboard_state.json 에 따로 들어 있다. 둘을 같이 읽어야 화면과 같은 표가 된다.
+  var ADJ_KINDS = [
+    { id:'real',  label:'실물 차이',    color:'#b2352a', bg:'#fdf0ee',
+      desc:'장부와 실물이 실제로 달랐다 — 재고조사 차이, 재단 로스' },
+    { id:'repn',  label:'품번 재편',    color:'#6b3fa0', bg:'#f4f0fa',
+      desc:'실물은 안 움직였다 — 새 품번 채번, 자재유형(ROH) 전환' },
+    { id:'nonpo', label:'발주 외 입고', color:'#0b6e94', bg:'#eef6fb',
+      desc:'PO 아닌 경로로 실물이 들어왔다 — 샘플, 긴급조달' }
+  ];
+  var ADJ_KIND_MAP = {}; ADJ_KINDS.forEach(function(k){ ADJ_KIND_MAP[k.id] = k; });
+  var ANNUAL_COUNT_MONTH = 3;      // QP-704 4.3.2 — 매년 3월 전수조사
+
+  function rowKey(m, r){ return m + '|' + (r.reason||'') + '|' + (r.amt||0) + '|' + (r.n||0); }
+
+  function guessAdjKind(text, note, isAnnualCount){
+    var t = (text||'') + ' ' + (note||'');
+    if (/채번|ROH|ECO-|BOM에 구성|원가에 정상 반영|자재유형/i.test(t)) return 'repn';
+    if (/실물\s*구매|Sample\s*로\s*구매|샘플\s*로\s*구매|직접\s*접촉|기안으로\s*구매|PCS\s*구매/i.test(t)) return 'nonpo';
+    if (/재고\s*조사|physical inventory|inventory count|실물\s*확인|재단/i.test(t)) return 'real';
+    if (isAnnualCount) return 'real';
+    return '';
+  }
+  function adjKindOf(m, r, kinds, notes){
+    var k = rowKey(m, r);
+    if (kinds[k]) return { id:kinds[k], auto:false };
+    var annual = r.text === '(사유 미기재)' && parseInt(m.slice(5,7),10) === ANNUAL_COUNT_MONTH;
+    return { id: guessAdjKind(r.text, notes[k], annual), auto:true };
   }
 
   // ── 자잘한 도구 ────────────────────────────────────────────
@@ -251,6 +286,7 @@
   function render(doc, year){
     var ms = months(year);
     var grQty = doc.grQty || {}, grCancel = doc.grCancel || {}, reasons = doc.reasons || {};
+    var kinds = STATE.kinds || {}, notes = STATE.notes || {};
     var out = [];
 
     /* ============ 1. GR Cancel ============ */
@@ -368,42 +404,98 @@
     out.push('</tbody></table></div>');
     out.push('<div class="note">절대값 총 누적 금액 = 증가와 손실을 상쇄하지 않고 더한 값이며, Inventory Adjust Cost 의 분자입니다.</div>');
 
-    // 사유 전문 — 자르지 않는다
+    // 사유 전문 — 자르지 않는다. 구분·메모까지 같이 싣는다.
     var rows = [];
     ms.forEach(function(m, i){
-      (reasons[m] || []).forEach(function(r){ rows.push({ mi:i+1, m:m, r:r }); });
-    });
-    out.push('<h3>전표 사유 전문 ('+rows.length+'건)</h3>');
-    if (!rows.length) {
-      out.push('<div class="note">'+year+'년에 기록된 재고조정 전표가 없습니다.</div>');
-    } else {
-      out.push('<div class="scroll"><table><thead><tr>'
-        + '<th style="width:38px;">월</th><th style="width:52px;">사유<br>코드</th>'
-        + '<th class="rl">전표 텍스트 (원문 그대로)</th>'
-        + '<th style="width:88px;">증가 (원)</th><th style="width:88px;">손실 (원)</th>'
-        + '<th style="width:92px;">금액 (원)</th><th style="width:44px;">건수</th>'
-        + '<th class="rl" style="width:180px;">자재</th></tr></thead><tbody>');
-      var sUp=0, sDn=0, sAmt=0, sN=0;
-      rows.forEach(function(x){
-        var r = x.r;
-        sUp += r.up||0; sDn += r.down||0; sAmt += r.amt||0; sN += r.n||0;
-        out.push('<tr>'
-          + '<td class="c">'+x.mi+'월</td>'
-          + '<td class="c">'+esc(r.reason||'-')+'</td>'
-          + '<td class="txt">'+esc(r.text||'')+'</td>'
-          + '<td>'+(r.up ? '<span class="pos">'+num(r.up)+'</span>' : '<span class="muted">0</span>')+'</td>'
-          + '<td>'+(r.down ? '<span class="neg">'+num(r.down)+'</span>' : '<span class="muted">0</span>')+'</td>'
-          + '<td><b>'+num(r.amt)+'</b></td>'
-          + '<td class="c">'+(r.n||'-')+'</td>'
-          + '<td class="txt" style="font-size:10.5px;">'+esc((r.mats||[]).join(', '))+'</td></tr>');
+      (reasons[m] || []).forEach(function(r){
+        var k = adjKindOf(m, r, kinds, notes);
+        rows.push({ mi:i+1, m:m, r:r, kind:k, note: notes[rowKey(m, r)] || '' });
       });
-      out.push('<tr class="tot"><td class="c" colspan="3">합계</td>'
-        + '<td>'+num(sUp)+'</td><td>'+num(sDn)+'</td><td>'+num(sAmt)+'</td>'
-        + '<td class="c">'+sN+'</td><td></td></tr>');
-      out.push('</tbody></table></div>');
-      out.push('<div class="note">금액은 SAP MB51 의 차이금액 절대값 합계입니다. 「자재」는 kpi_auto.json 에 기록된 품번으로, '
-        + '전표 라인이 많은 건은 일부만 남아 있을 수 있습니다 (건수 열이 실제 라인 수).</div>');
+    });
+
+    if (!rows.length) {
+      out.push('<h3>전표 사유</h3><div class="note">'+year+'년에 기록된 재고조정 전표가 없습니다.</div></section>');
+      document.getElementById('body').innerHTML = out.join('');
+      return;
     }
+
+    // 구분별 소계 — 줄일 수 있는 것과 구조적으로 생기는 것을 갈라 본다
+    var kindSum = { real:0, repn:0, nonpo:0, none:0 };
+    var totUp=0, totDn=0, totN=0, blankAnnual=0, blankOther=0;
+    rows.forEach(function(x){
+      var r = x.r;
+      kindSum[x.kind.id || 'none'] += (r.up||0) + (r.down||0);
+      totUp += r.up||0; totDn += r.down||0; totN += r.n||0;
+      if (r.text === '(사유 미기재)') {
+        if (x.mi === ANNUAL_COUNT_MONTH) blankAnnual += r.n||0; else blankOther += r.n||0;
+      }
+    });
+    var kindTotal = totUp + totDn;
+    var stocks = filled.map(function(d){ return d.stock; });
+    var avgStock = stocks.length ? stocks.reduce(function(a,b){return a+b;},0)/stocks.length : 0;
+
+    out.push('<h3>구분별 소계</h3><div style="display:flex;flex-wrap:wrap;gap:6px;font-size:11.5px;">');
+    ADJ_KINDS.concat([{ id:'none', label:'미지정', color:'#777', bg:'#f2f2f2',
+                        desc:'자동으로 못 가른 줄입니다 — 대시보드 표에서 직접 고르면 반영됩니다' }])
+      .forEach(function(k){
+        var v = kindSum[k.id] || 0;
+        if (!v) return;
+        out.push('<span title="'+esc(k.desc)+'" style="border:1px solid '+k.color+'33;background:'+k.bg
+          + ';color:'+k.color+';border-radius:5px;padding:3px 8px;">'
+          + esc(k.label) + ' <b>' + num(v) + '</b>원'
+          + (kindTotal ? ' · 비중 <b>'+(v/kindTotal*100).toFixed(1)+'%</b>' : '')
+          + (avgStock ? ' <span style="opacity:.65;">· 재고 대비 '+(v/avgStock*100).toFixed(3)+'%</span>' : '')
+          + '</span>');
+      });
+    out.push('</div>');
+    out.push('<div class="note">비중은 차이금액 합계 '+num(kindTotal)+'원 중 차지하는 몫, '
+      + '재고 대비는 평균 재고금액 '+num(avgStock)+'원(KPI 와 같은 분모)으로 나눈 값입니다. '
+      + '구분은 전표 텍스트와 메모로 자동 판정하며, 대시보드에서 직접 고른 값이 있으면 그 값을 씁니다.</div>');
+    if (blankAnnual) {
+      out.push('<div class="note">📦 '+ANNUAL_COUNT_MONTH+'월 미기재 '+blankAnnual+'건은 <b>연 1회 재고조사 차이</b>로 봅니다 '
+        + '(QP-704 4.3.2 — 매년 '+ANNUAL_COUNT_MONTH+'월 전수조사). 별도 기안서가 없는 게 정상입니다.</div>');
+    }
+    if (blankOther) {
+      out.push('<div class="note">⚠️ 재고조사 외에 사유가 비어 있는 건이 '+blankOther+'건 있습니다.</div>');
+    }
+
+    out.push('<h3>전표 사유 전문 ('+rows.length+'건)</h3>');
+    out.push('<div class="scroll"><table><thead><tr>'
+      + '<th style="width:34px;">월</th><th style="width:46px;">사유<br>코드</th>'
+      + '<th style="width:70px;">구분</th>'
+      + '<th class="rl">사유 (MB51 Text · 원문 그대로)</th>'
+      + '<th style="width:80px;">증가 (원)</th><th style="width:80px;">감소 (원)</th>'
+      + '<th style="width:84px;">금액 (원)</th><th style="width:38px;">건수</th>'
+      + '<th class="rl" style="width:150px;">자재</th>'
+      + '<th class="rl" style="width:250px;">메모 (직접 입력)</th></tr></thead><tbody>');
+    var sUp=0, sDn=0, sAmt=0, sN=0;
+    rows.forEach(function(x){
+      var r = x.r, def = ADJ_KIND_MAP[x.kind.id];
+      var isCount = r.text === '(사유 미기재)' && x.mi === ANNUAL_COUNT_MONTH;
+      sUp += r.up||0; sDn += r.down||0; sAmt += r.amt||0; sN += r.n||0;
+      out.push('<tr'+(isCount ? ' style="background:#f6f7f9;"' : '')+'>'
+        + '<td class="c">'+x.mi+'월</td>'
+        + '<td class="c">'+esc(r.reason||'-')+'</td>'
+        + '<td class="c" style="font-size:10.5px;'+(def ? 'color:'+def.color+';background:'+def.bg+';font-weight:700;' : 'color:#aaa;')+'">'
+          + esc(def ? def.label : '미지정') + (def && x.kind.auto ? '<span style="opacity:.55;font-weight:400;"> 자동</span>' : '') + '</td>'
+        + '<td class="txt">'+esc(r.text||'')
+          + (isCount ? ' <span style="font-size:10px;color:#666;background:#e6e8ec;border-radius:3px;padding:1px 4px;">연 1회 전수조사</span>' : '')
+          + '</td>'
+        + '<td>'+(r.up ? '<span class="pos">'+num(r.up)+'</span>' : '<span class="muted">0</span>')+'</td>'
+        + '<td>'+(r.down ? '<span class="neg">'+num(r.down)+'</span>' : '<span class="muted">0</span>')+'</td>'
+        + '<td><b>'+num(r.amt)+'</b></td>'
+        + '<td class="c">'+(r.n||'-')+'</td>'
+        + '<td class="txt" style="font-size:10px;">'+esc((r.mats||[]).join(', '))+'</td>'
+        + '<td class="txt" style="font-size:10px;'+(x.note ? '' : 'color:#bbb;')+'">'+esc(x.note || '— 메모 없음')+'</td></tr>');
+    });
+    out.push('<tr class="tot"><td class="c" colspan="4">'+year+'년 합계</td>'
+      + '<td>'+num(sUp)+'</td><td>'+num(sDn)+'</td><td>'+num(sAmt)+'</td>'
+      + '<td class="c">'+sN+'</td><td colspan="2"></td></tr>');
+    out.push('<tr class="tot"><td class="c" colspan="4">증가 + 감소 (차이금액 합계 · 상쇄하지 않음)</td>'
+      + '<td colspan="3">'+num(sUp+sDn)+'원</td><td colspan="3"></td></tr>');
+    out.push('</tbody></table></div>');
+    out.push('<div class="note">「메모」와 「구분」은 대시보드 KPI 탭에서 손으로 적은 내용입니다 (dashboard_state.json). '
+      + '「자재」는 kpi_auto.json 에 기록된 품번으로, 전표 라인이 많은 건은 일부만 남아 있을 수 있습니다 — 실제 라인 수는 「건수」 열입니다.</div>');
     out.push('</section>');
 
     document.getElementById('body').innerHTML = out.join('');
@@ -411,6 +503,24 @@
 
   // ── 불러오기 ───────────────────────────────────────────────
   var DOC = null;
+  var STATE = { kinds:{}, notes:{}, ok:false };
+
+  // 구분·메모는 대시보드 백업(dashboard_state.json)에 있다. 없어도 표는 나오되
+  // 그 두 칸만 비므로, 못 읽었으면 머리말에 그렇게 적어 둔다.
+  function loadState(){
+    return fetch(GH_STATE + '?t=' + Date.now())
+      .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .catch(function(){ return fetch(LOCAL_STATE + '?t=' + Date.now()).then(function(r){ return r.json(); }); })
+      .then(function(s){
+        var pick = function(k){
+          var v = s[k];
+          if (typeof v === 'string') { try { return JSON.parse(v); } catch (e) { return {}; } }
+          return v || {};
+        };
+        STATE = { kinds: pick('pbk_adjust_kinds'), notes: pick('pbk_adjust_notes'), ok:true };
+      })
+      .catch(function(){ STATE = { kinds:{}, notes:{}, ok:false }; });
+  }
 
   function fillYears(doc){
     var ys = {};
@@ -427,15 +537,21 @@
 
   function load(force){
     document.getElementById('meta').textContent = '불러오는 중…';
-    var url = (force ? GH : GH) + '?t=' + Date.now();
-    fetch(url)
-      .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-      .catch(function(){ return fetch(LOCAL + '?t=' + Date.now()).then(function(r){ return r.json(); }); })
+    loadState()
+      .then(function(){
+        return fetch(GH + '?t=' + Date.now())
+          .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+          .catch(function(){ return fetch(LOCAL + '?t=' + Date.now()).then(function(r){ return r.json(); }); });
+      })
       .then(function(doc){
         DOC = doc;
+        var nNote = Object.keys(STATE.notes).length, nKind = Object.keys(STATE.kinds).length;
         document.getElementById('meta').innerHTML =
           '기준 <b>' + esc(doc.updated || '-') + '</b> &nbsp;·&nbsp; 출처 ' + esc(doc.source || 'kpi_auto.json')
-          + '<br>해석이나 코멘트 없이 저장된 숫자만 싣습니다. 인쇄 버튼으로 PDF 저장하세요.';
+          + '<br>해석이나 코멘트 없이 저장된 숫자만 싣습니다. 인쇄 버튼으로 PDF 저장하세요.'
+          + '<br>' + (STATE.ok
+              ? '구분·메모는 대시보드 백업에서 읽었습니다 — 메모 <b>' + nNote + '</b>건, 직접 고른 구분 <b>' + nKind + '</b>건.'
+              : '<span style="color:#b2352a;">대시보드 백업(dashboard_state.json)을 못 읽어 「구분·메모」 칸이 비어 있습니다.</span>');
         var y = fillYears(doc);
         render(doc, y);
       })
