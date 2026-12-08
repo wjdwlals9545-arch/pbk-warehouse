@@ -26,7 +26,8 @@
     font-family:"Malgun Gothic","맑은 고딕",system-ui,-apple-system,sans-serif;
     color:var(--ink); background:#fff; font-size:13px; line-height:1.5;
   }
-  .wrap{max-width:1000px;margin:0 auto;}
+  /* A4 가로 인쇄폭(297mm - 여백 20mm ≈ 1047px)과 같게 — 화면에서 본 그대로 찍힌다 */
+  .wrap{max-width:1047px;margin:0 auto;}
 
   /* ── 머리말 ───────────────────────────────── */
   header{border-bottom:3px solid var(--accent);padding-bottom:10px;margin-bottom:18px;}
@@ -109,7 +110,7 @@
     <select id="yearSel"></select>
     <button id="reload">새로 받기</button>
     <button class="primary" id="print">인쇄 / PDF 저장</button>
-    <span class="meta" id="hint">해석·코멘트 없이 kpi_auto.json 의 숫자만 싣습니다.</span>
+    <span class="meta" id="hint">해석·코멘트 없이 저장된 숫자만 싣습니다. <b>용지는 A4 가로</b>로 나갑니다 &mdash; 월별 12칸 표가 세로 용지에는 안 들어갑니다.</span>
   </div>
 
   <div id="body"></div>
