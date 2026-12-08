@@ -126,6 +126,7 @@
     <label for="yearSel">연도</label>
     <select id="yearSel"></select>
     <button class="primary" id="reload">새로 받기</button>
+    <button id="save">HTML 저장</button>
     <span class="meta" id="hint">대시보드 KPI 화면과 같은 차트·같은 값입니다. 해석이나 코멘트는 넣지 않습니다.</span>
   </div>
 
@@ -896,6 +897,41 @@
     if (DOC) render(DOC, this.value);
   });
   document.getElementById('reload').addEventListener('click', function(){ load(true); });
+
+  // ── HTML 저장 ──────────────────────────────────────────────
+  // 지금 화면에 그려진 것을 그대로 한 파일에 담는다. 브라우저의 Ctrl+S 로
+  // 받으면 데이터를 GitHub 에서 다시 받아 오는 껍데기가 저장돼서, 인터넷이
+  // 없거나 나중에 숫자가 바뀌면 다른 내용이 열린다. 보고서로 넘길 파일은
+  // 그 날의 숫자가 박혀 있어야 한다.
+  document.getElementById('save').addEventListener('click', function(){
+    if (!DOC) return;
+    var css = document.querySelector('style').textContent;
+    var year = document.getElementById('yearSel').value;
+    var stamp = new Date();
+    var ymd = stamp.getFullYear() + '-' + String(stamp.getMonth()+1).padStart(2,'0')
+            + '-' + String(stamp.getDate()).padStart(2,'0');
+    var title = 'KPI 데이터 시트 ' + year;
+    var html = '<!DOCTYPE html>\n<html lang="ko">\n<head>\n<meta charset="utf-8">\n'
+      + '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+      + '<title>' + esc(title) + '</title>\n'
+      + '<!-- ' + esc(title) + ' — ' + ymd + ' 에 받은 숫자를 박아 둔 사본입니다.\n'
+      + '     저장 시점 기준이며, 이후 SAP 데이터가 바뀌어도 이 파일은 변하지 않습니다. -->\n'
+      + '<style>\n' + css + '\n/* 저장본에는 도구 줄이 없다 */\n.toolbar{display:none;}\n</style>\n'
+      + '</head>\n<body>\n<div class="wrap">\n'
+      + '<header>' + document.querySelector('header').innerHTML + '</header>\n'
+      + '<p class="meta" style="margin:10px 0 18px;">이 파일은 <b>' + ymd + '</b> 에 저장한 사본입니다. '
+      + '최신 숫자는 대시보드 KPI 탭의 「데이터 시트」 에서 보세요.</p>\n'
+      + document.getElementById('body').innerHTML
+      + '\n</div>\n</body>\n</html>';
+    var blob = new Blob(['\ufeff', html], { type:'text/html;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'KPI_데이터시트_' + year + '_' + ymd + '.html';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function(){ URL.revokeObjectURL(a.href); }, 1000);
+  });
 
   load(false);
 })();
