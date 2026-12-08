@@ -10400,6 +10400,9 @@ ${tableRows}</tbody>
   .ctab th,.ctab td{padding:5px 4px;text-align:right;border-bottom:1px solid #f1f4f9;}
   .ctab th{text-align:center;font-size:10px;letter-spacing:.04em;}
   .ctab .rl{text-align:left;font-weight:700;color:#586277;width:118px;text-transform:none;letter-spacing:0;font-size:11px;}
+  /* 재고조정 원인 분해 표는 12칸에 7자리 금액이 들어간다 — 기본 ctab 보다 좁게 */
+  .adjtab td,.adjtab th{font-size:9.5px;padding:4px 2px;}
+  .adjtab .rl{width:122px;font-size:10px;white-space:nowrap;}
   .nodata{color:#b3bccd;}
 
   /* ── AI 분석 ── */
@@ -10553,13 +10556,29 @@ ${tableRows}</tbody>
       ${big.length ? `<span class="mx">최대 요인 · ${esc(big.slice(0, 2).map(x => `${x.m} ${x.dir} ${wonFull(x.amt)} ${x.t}`).join(' · '))}</span>` : ''}
     </div>`;
 
+    // 월별 숫자 — 화면과 같은 행 구성·순서. 그림만 있으면 막대 높이로 금액을 눈대중해야 한다.
+    const cell = (d, key) => d.stock == null ? '-' : Math.round(d[key] || 0).toLocaleString();
+    const tabRows = [
+      ['Month 증가', 'up', ''],
+      ['Month 손실', 'down', ''],
+      ['누적 증가', 'cumUpAmt', ''],
+      ['누적 손실', 'cumDownAmt', ''],
+      ['절대값 총 누적 금액', 'cumVarAmt', ' style="font-weight:700;color:#8a6116"'],
+    ];
+    const tableHtml = `<table class="ctab adjtab"><thead><tr><th></th>${
+      labels.map(l => `<th>${String(l).slice(5).replace(/^0/, '')}월</th>`).join('')
+      }</tr></thead><tbody>${
+      tabRows.map(([lab, key, attr]) => `<tr${attr}><td class="rl">${lab}</td>${
+        ser.map(d => `<td>${cell(d, key)}</td>`).join('')}</tr>`).join('')
+      }</tbody></table>`;
+
     return `<div class="chart"><div class="ctitle">재고조정 원인 분해</div>
       <div class="lg"><span><i style="background:#7dd3fc"></i>증가</span>
         <span><i style="background:#fda4af"></i>손실</span>
         <span><u style="border-color:#eab308"></u>누적 전체 = KPI 분자</span>
         <span><u style="border-color:#0369a1"></u>누적 증가</span>
         <span><u style="border-color:#be123c"></u>누적 손실</span></div>
-      <svg viewBox="0 0 ${W} ${H}" width="100%">${el}</svg>${summary}</div>`;
+      <svg viewBox="0 0 ${W} ${H}" width="100%">${el}</svg>${summary}${tableHtml}</div>`;
   };
 
   const kpiChartSvg = ({ title, labels, series, target, targetLabel, rows,
