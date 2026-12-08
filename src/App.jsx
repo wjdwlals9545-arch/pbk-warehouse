@@ -20608,6 +20608,43 @@ ${lines}
                                   })()}
                                 </div>
 
+                                {/* 월별 숫자 — 툴팁에 있던 값 그대로. PDF 는 화면을 찍는 것이라
+                                    마우스를 올려야 뜨는 툴팁은 절대 담기지 않는다.
+                                    사유 글은 아래 MB51 사유 표에 있으니 여기엔 숫자만 둔다. */}
+                                <div className="mt-4 overflow-x-auto">
+                                  <table className="w-full text-xs border-collapse">
+                                    <thead>
+                                      <tr className="bg-gray-50">
+                                        <th className="border border-gray-200 px-2 py-1.5 text-left font-semibold text-gray-600">항목 (원)</th>
+                                        {yearMonths.map((m, i) => (
+                                          <th key={m} className="border border-gray-200 px-2 py-1.5 text-center font-semibold text-gray-600 min-w-[70px]">
+                                            {i + 1}월
+                                          </th>
+                                        ))}
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {[
+                                        { label: '증가 (712)',          key: 'up',          cls: 'text-sky-700 bg-sky-50' },
+                                        { label: '손실 (711)',          key: 'down',        cls: 'text-rose-700 bg-rose-50' },
+                                        { label: '누적 전체 = KPI 분자', key: 'cumVarAmt',   cls: 'text-amber-700 bg-amber-50', bold: true },
+                                        { label: '누적 증가',            key: 'cumUpAmt',    cls: 'text-sky-700 bg-sky-50' },
+                                        { label: '누적 손실',            key: 'cumDownAmt',  cls: 'text-rose-700 bg-rose-50' },
+                                      ].map(r => (
+                                        <tr key={r.key}>
+                                          <td className={`border border-gray-200 px-2 py-1.5 font-medium whitespace-nowrap ${r.cls}`}>{r.label}</td>
+                                          {data.map(d => (
+                                            <td key={d.month} className={`border border-gray-200 px-2 py-1.5 text-right ${
+                                              d.stock === null ? 'text-gray-300' : r.bold ? 'text-gray-800 font-semibold' : 'text-gray-700'}`}>
+                                              {d.stock === null ? '-' : Math.round(d[r.key] || 0).toLocaleString()}
+                                            </td>
+                                          ))}
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+
                                 {/* 손실만 떼어 보면 — 40점의 정체가 증가분이라는 걸 숫자로.
                                     점수는 전체(절대값) 기준 그대로다. 장부가 어느 쪽으로
                                     틀렸든 관리 실패이기 때문이다. 이건 설명용이다. */}
