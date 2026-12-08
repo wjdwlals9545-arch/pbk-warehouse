@@ -529,7 +529,10 @@
     var sel = document.getElementById('yearSel');
     sel.innerHTML = list.map(function(y){ return '<option value="'+y+'">'+y+'년</option>'; }).join('');
     var now = String(new Date().getFullYear());
-    sel.value = list.indexOf(now) >= 0 ? now : list[0];
+    // 대시보드에서 넘어올 때는 거기서 보던 연도를 그대로 연다 (?y=2026)
+    var want = (location.search.match(/[?&]y=(\d{4})/) || [])[1];
+    sel.value = (want && list.indexOf(want) >= 0) ? want
+              : (list.indexOf(now) >= 0 ? now : list[0]);
     return sel.value;
   }
 
