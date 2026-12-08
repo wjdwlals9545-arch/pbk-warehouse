@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KPI 데이터 시트 — GR Cancel / Inventory Adjust Cost</title>
+<!--
+  KPI 데이터 시트 (인쇄 · PDF 전용)
+  ────────────────────────────────────────────────────────────
+  대시보드의 KPI 보고서는 해석과 코멘트가 같이 나간다. 이 장은 그 반대다 —
+  kpi_auto.json 에 들어 있는 숫자만 그대로 펼쳐 놓는다. 판단은 보는 사람이 한다.
+
+  계산식은 App.jsx 와 같은 것을 쓴다. 다르면 같은 KPI 가 두 숫자를 갖게 된다.
+    · GR Cancel      = 월별 취소 건수, 점수는 그 해 월평균
+    · Inventory Adj. = 차이금액 누적 ÷ 평균 재고금액 (2026~), 그 전 해는 저장된 누적
+  바꿀 일이 생기면 App.jsx 의 KPI_SCORE_TABLE / invAdjustSeries 를 같이 고친다.
+-->
+<style>
+  :root{
+    --ink:#1a1a1a; --sub:#555; --line:#d8d8d8; --soft:#f6f7f9;
+    --up:#0b7fab; --down:#c0392b; --accent:#13294b; --sol:#fdb813;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0; padding:24px 28px 60px;
+    font-family:"Malgun Gothic","맑은 고딕",system-ui,-apple-system,sans-serif;
+    color:var(--ink); background:#fff; font-size:13px; line-height:1.5;
+  }
+  .wrap{max-width:1000px;margin:0 auto;}
+
+  /* ── 머리말 ───────────────────────────────── */
+  header{border-bottom:3px solid var(--accent);padding-bottom:10px;margin-bottom:18px;}
+  h1{font-size:21px;margin:0 0 4px;letter-spacing:-.3px;}
+  .meta{font-size:11.5px;color:var(--sub);}
+  .meta b{color:var(--ink);}
+
+  .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:14px 0 20px;}
+  .toolbar label{font-size:12px;color:var(--sub);}
+  select,button{
+    font:inherit;font-size:12.5px;padding:5px 10px;border:1px solid #bbb;
+    border-radius:6px;background:#fff;color:var(--ink);cursor:pointer;
+  }
+  button.primary{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:700;}
+
+  /* ── 섹션 ─────────────────────────────────── */
+  section{margin:0 0 26px;}
+  h2{
+    font-size:15px;margin:0 0 10px;padding-left:9px;
+    border-left:4px solid var(--sol);line-height:1.3;
+  }
+  h3{font-size:12.5px;margin:16px 0 6px;color:var(--sub);font-weight:700;}
+
+  .badge{
+    display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;
+    border:1px solid var(--line);background:var(--soft);
+    border-radius:6px;padding:5px 10px;font-size:12px;margin-bottom:10px;
+  }
+  .badge .sep{color:#c4c4c4;}
+  .badge .dim{color:var(--sub);}
+  .score{padding:1px 8px;border-radius:4px;color:#fff;font-weight:700;}
+  .s-good{background:#1e9e6a;} .s-warn{background:#d79a1d;} .s-bad{background:#c0392b;} .s-none{background:#b5b5b5;}
+
+  /* ── 표 ───────────────────────────────────── */
+  table{border-collapse:collapse;width:100%;font-size:11.5px;}
+  th,td{border:1px solid var(--line);padding:4px 6px;text-align:right;white-space:nowrap;}
+  th{background:var(--soft);font-weight:700;text-align:center;}
+  td.rl,th.rl{text-align:left;white-space:nowrap;background:#fbfbfc;font-weight:700;}
+  td.txt{text-align:left;white-space:normal;word-break:break-all;font-weight:400;}
+  td.c{text-align:center;}
+  .muted{color:#aaa;}
+  .pos{color:var(--up);} .neg{color:var(--down);}
+  .tot td{background:#fff8e6;font-weight:700;}
+  .scroll{overflow-x:auto;}
+
+  svg{display:block;max-width:100%;height:auto;}
+  .note{font-size:11px;color:var(--sub);margin-top:6px;line-height:1.55;}
+  .err{border:1px solid #e3b7b2;background:#fdf3f2;color:#8d2b20;padding:10px 12px;border-radius:6px;font-size:12.5px;}
+
+  /* ── 인쇄 ─────────────────────────────────── */
+  /* 월별 표가 13칸이라 세로로는 잘린다 — 가로로 인쇄한다 */
+  @page{size:A4 landscape;margin:10mm;}
+  @media print{
+    body{padding:0;font-size:11px;}
+    .wrap{max-width:none;}
+    .toolbar{display:none;}
+    .scroll{overflow:visible;}          /* 화면용 가로 스크롤은 인쇄에서 잘림이 된다 */
+    table{font-size:9px;}
+    th,td{padding:3px 3px;}
+    td.txt{font-size:9px;}
+    section{break-inside:auto;}
+    h2,h3{break-after:avoid;}
+    tr{break-inside:avoid;}
+    thead{display:table-header-group;}
+    .pagebreak{break-before:page;}
+    svg{max-height:62mm;}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>KPI 데이터 시트</h1>
+    <div class="meta" id="meta">불러오는 중…</div>
+  </header>
+
+  <div class="toolbar">
+    <label for="yearSel">연도</label>
+    <select id="yearSel"></select>
+    <button id="reload">새로 받기</button>
+    <button class="primary" id="print">인쇄 / PDF 저장</button>
+    <span class="meta" id="hint">해석·코멘트 없이 kpi_auto.json 의 숫자만 싣습니다.</span>
+  </div>
+
+  <div id="body"></div>
+</div>
+
+<script>
+(function(){
+  'use strict';
+
+  var GH = 'https://raw.githubusercontent.com/wjdwlals9545-arch/pbk-warehouse/main/public/data/kpi_auto.json';
+  var LOCAL = 'data/kpi_auto.json';          // gh-pages 에 같이 올라가 있는 사본
+
+  // ── 대시보드와 같은 점수표 (App.jsx KPI_SCORE_TABLE) ──────────
+  var SCORE = {
+    grCancel: [[100,0],[90,1],[80,2],[70,3],[60,4],[50,5],[40,6],[30,7],[20,8],[10,9]],
+    inventoryAdjust: [[100,0.02],[90,0.04],[80,0.064],[70,0.08],[60,0.10],[50,0.12],[40,0.14],[30,0.16],[20,0.18],[10,0.20]]
+  };
+  var GR_TARGET  = 2;        // 80점 경계
+  var INV_TARGET = 0.064;    // 80점 경계
+  var CUM_AVG_FROM_YEAR = 2026;   // 이 해부터 누적 = 차이금액누적 ÷ 평균재고금액
+
+  function score(type, v){
+    if (v === null || v === undefined || isNaN(v)) return null;
+    var t = SCORE[type];
+    for (var i=0;i<t.length;i++) if (v <= t[i][1]) return t[i][0];
+    return 10;
+  }
+  function scoreCls(s){
+    if (s === null) return 's-none';
+    return s >= 80 ? 's-good' : s >= 60 ? 's-warn' : 's-bad';
+  }
+
+  // ── 자잘한 도구 ────────────────────────────────────────────
+  function num(v){ return (v===null||v===undefined||isNaN(v)) ? '-' : Math.round(v).toLocaleString('ko-KR'); }
+  function esc(s){ return String(s===null||s===undefined?'':s)
+      .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+  function months(y){ var a=[]; for(var i=1;i<=12;i++) a.push(y+'-'+String(i).padStart(2,'0')); return a; }
+
+  // ── 재고조정 월별 시리즈 (App.jsx invAdjustSeries 와 같은 식) ──
+  function invSeries(doc, year){
+    var useAvg = Number(year) >= CUM_AVG_FROM_YEAR;
+    var vAcc=0, upAcc=0, dnAcc=0, stockAcc=0, n=0;
+    return months(year).map(function(m, i){
+      var stock = (doc.stock||{})[m];
+      var variance = (doc.variance||{})[m] || 0;
+      var rows = (doc.reasons||{})[m] || [];
+      var up = rows.reduce(function(a,r){ return a + (r.up||0); }, 0);
+      var down = rows.reduce(function(a,r){ return a + (r.down||0); }, 0);
+      if (!stock) {
+        return { name:(i+1)+'월', month:m, stock:null, variance:null, up:null, down:null,
+                 ratio:null, cumVarAmt:null, cumUpAmt:null, cumDownAmt:null, cumAll:null };
+      }
+      vAcc += variance; upAcc += up; dnAcc += down; stockAcc += stock; n += 1;
+      var denom = useAvg ? (stockAcc / n) : stockAcc;
+      return {
+        name:(i+1)+'월', month:m, stock:stock, variance:variance, up:up, down:down,
+        ratio: parseFloat((variance / stock * 100).toFixed(4)),
+        cumVarAmt:vAcc, cumUpAmt:upAcc, cumDownAmt:dnAcc,
+        cumAll: denom ? parseFloat((vAcc / denom * 100).toFixed(4)) : null
+      };
+    });
+  }
+
+  // ── SVG 차트 ───────────────────────────────────────────────
+  // 라이브러리를 쓰지 않는다. 이 장은 인쇄가 목적이라 외부 스크립트가 막히는
+  // 환경에서도 그림이 나와야 한다.
+  var W = 940, H = 250, PAD = { t:18, r:62, b:26, l:70 };
+
+  function axisTicks(max, n){
+    var out=[]; for (var i=0;i<=n;i++) out.push(max * i / n); return out;
+  }
+  function chart(opt){
+    // opt: { bars:[{v,label}], barMax, barFmt, line:[v|null], lineMax, lineFmt,
+    //        target, targetLabel, barName, lineName, barColor }
+    var iw = W - PAD.l - PAD.r, ih = H - PAD.t - PAD.b;
+    var n = opt.bars.length, step = iw / n, bw = Math.min(26, step * 0.5);
+    var s = [];
+    s.push('<svg viewBox="0 0 '+W+' '+H+'" xmlns="http://www.w3.org/2000/svg" font-family="inherit">');
+    // 가로 격자 + 좌축
+    axisTicks(opt.barMax, 4).forEach(function(t){
+      var y = PAD.t + ih - (opt.barMax ? t/opt.barMax*ih : 0);
+      s.push('<line x1="'+PAD.l+'" y1="'+y.toFixed(1)+'" x2="'+(W-PAD.r)+'" y2="'+y.toFixed(1)+'" stroke="#e8e8e8" stroke-width="1"/>');
+      s.push('<text x="'+(PAD.l-6)+'" y="'+(y+3.5).toFixed(1)+'" text-anchor="end" font-size="9.5" fill="#888">'+opt.barFmt(t)+'</text>');
+    });
+    // 우축 (선)
+    if (opt.line) {
+      axisTicks(opt.lineMax, 4).forEach(function(t){
+        var y = PAD.t + ih - (opt.lineMax ? t/opt.lineMax*ih : 0);
+        s.push('<text x="'+(W-PAD.r+6)+'" y="'+(y+3.5).toFixed(1)+'" font-size="9.5" fill="#888">'+opt.lineFmt(t)+'</text>');
+      });
+    }
+    // 목표선
+    if (opt.target != null && opt.lineMax) {
+      var ty = PAD.t + ih - opt.target/opt.lineMax*ih;
+      if (ty > PAD.t - 2 && ty < PAD.t + ih + 2) {
+        s.push('<line x1="'+PAD.l+'" y1="'+ty.toFixed(1)+'" x2="'+(W-PAD.r)+'" y2="'+ty.toFixed(1)+'" stroke="#c0392b" stroke-width="1.2" stroke-dasharray="5 3"/>');
+        s.push('<text x="'+(PAD.l+4)+'" y="'+(ty-4).toFixed(1)+'" font-size="9.5" fill="#c0392b" font-weight="700">'+esc(opt.targetLabel)+'</text>');
+      }
+    }
+    // 막대
+    opt.bars.forEach(function(b, i){
+      var cx = PAD.l + step*i + step/2;
+      var h = (opt.barMax && b.v) ? (b.v/opt.barMax*ih) : 0;
+      if (b.v) {
+        s.push('<rect x="'+(cx-bw/2).toFixed(1)+'" y="'+(PAD.t+ih-h).toFixed(1)+'" width="'+bw+'" height="'+h.toFixed(1)+'" fill="'+(opt.barColor||'#9db7d4')+'"/>');
+        s.push('<text x="'+cx.toFixed(1)+'" y="'+(PAD.t+ih-h-3).toFixed(1)+'" text-anchor="middle" font-size="8.5" fill="#555">'+opt.barFmt(b.v)+'</text>');
+      }
+      s.push('<text x="'+cx.toFixed(1)+'" y="'+(H-9)+'" text-anchor="middle" font-size="9.5" fill="#666">'+esc(b.label)+'</text>');
+    });
+    // 선
+    if (opt.line) {
+      var pts = [];
+      opt.line.forEach(function(v, i){
+        if (v === null || v === undefined) return;
+        var cx = PAD.l + step*i + step/2;
+        var cy = PAD.t + ih - (opt.lineMax ? v/opt.lineMax*ih : 0);
+        pts.push([cx, cy]);
+      });
+      if (pts.length > 1) {
+        s.push('<polyline fill="none" stroke="#13294b" stroke-width="2" points="'+
+               pts.map(function(p){ return p[0].toFixed(1)+','+p[1].toFixed(1); }).join(' ')+'"/>');
+      }
+      pts.forEach(function(p){
+        s.push('<circle cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="3" fill="#13294b"/>');
+      });
+    }
+    // 축선
+    s.push('<line x1="'+PAD.l+'" y1="'+(PAD.t+ih)+'" x2="'+(W-PAD.r)+'" y2="'+(PAD.t+ih)+'" stroke="#999" stroke-width="1"/>');
+    s.push('</svg>');
+
+    var leg = '<div class="note">';
+    leg += '<span style="display:inline-block;width:10px;height:10px;background:'+(opt.barColor||'#9db7d4')+';margin-right:4px;vertical-align:-1px;"></span>'+esc(opt.barName);
+    if (opt.lineName) leg += ' &nbsp;·&nbsp; <span style="display:inline-block;width:14px;height:2px;background:#13294b;margin-right:4px;vertical-align:3px;"></span>'+esc(opt.lineName);
+    if (opt.targetLabel) leg += ' &nbsp;·&nbsp; <span style="display:inline-block;width:14px;border-top:2px dashed #c0392b;margin-right:4px;vertical-align:3px;"></span>'+esc(opt.targetLabel);
+    leg += '</div>';
+    return s.join('') + leg;
+  }
+
+  // ── 본문 그리기 ────────────────────────────────────────────
+  function render(doc, year){
+    var ms = months(year);
+    var grQty = doc.grQty || {}, grCancel = doc.grCancel || {}, reasons = doc.reasons || {};
+    var out = [];
+
+    /* ============ 1. GR Cancel ============ */
+    var cancelVals = ms.map(function(m){ return grCancel[m]; }).filter(function(v){ return v !== undefined; });
+    var grAvg = cancelVals.length ? cancelVals.reduce(function(a,b){return a+b;},0)/cancelVals.length : null;
+    var grScore = score('grCancel', grAvg);
+    var totQty = ms.reduce(function(s,m){ return s + (grQty[m]||0); }, 0);
+    var totCan = ms.reduce(function(s,m){ return s + (grCancel[m]||0); }, 0);
+
+    out.push('<section><h2>1. GR Cancel — 입고 취소 건수</h2>');
+    out.push('<div class="badge"><span class="dim">'+year+'</span>'
+      + '<span>목표 <b>'+GR_TARGET+'건/월</b> <span class="dim">(80점)</span></span><span class="sep">|</span>'
+      + '<span>현재 <b>'+(grAvg===null?'-':grAvg.toFixed(1))+'건/월</b></span>'
+      + '<span class="dim">'+cancelVals.length+'개월 · 연 누적 '+totCan+'건 / 입고 '+num(totQty)+'건</span>'
+      + '<span class="score '+scoreCls(grScore)+'">'+(grScore===null?'-':grScore+'점')+'</span></div>');
+
+    var grMaxQty = Math.max.apply(null, ms.map(function(m){ return grQty[m]||0; }).concat([1]));
+    var grMaxCan = Math.max.apply(null, ms.map(function(m){ return grCancel[m]||0; }).concat([GR_TARGET*1.5]));
+    out.push(chart({
+      bars: ms.map(function(m,i){ return { v: grQty[m], label:(i+1)+'월' }; }),
+      barMax: Math.ceil(grMaxQty/20)*20, barFmt: function(v){ return Math.round(v).toLocaleString('ko-KR'); },
+      line: ms.map(function(m){ return grCancel[m] === undefined ? null : grCancel[m]; }),
+      lineMax: grMaxCan, lineFmt: function(v){ return v.toFixed(1); },
+      target: GR_TARGET, targetLabel:'목표 '+GR_TARGET+'건 (80점)',
+      barName:'입고 건수 (좌)', lineName:'취소 건수 (우)', barColor:'#9db7d4'
+    }));
+
+    out.push('<h3>월별 수치</h3><div class="scroll"><table><thead><tr><th class="rl">항목</th>'
+      + ms.map(function(m,i){ return '<th>'+(i+1)+'월</th>'; }).join('') + '<th>합계</th></tr></thead><tbody>');
+    out.push('<tr><td class="rl">입고 건수</td>'
+      + ms.map(function(m){ return '<td>'+(grQty[m]===undefined?'<span class="muted">-</span>':num(grQty[m]))+'</td>'; }).join('')
+      + '<td><b>'+num(totQty)+'</b></td></tr>');
+    out.push('<tr><td class="rl">취소 건수</td>'
+      + ms.map(function(m){ return '<td>'+(grCancel[m]===undefined?'<span class="muted">-</span>':(grCancel[m]?'<b class="neg">'+num(grCancel[m])+'</b>':'0'))+'</td>'; }).join('')
+      + '<td><b>'+num(totCan)+'</b></td></tr>');
+    out.push('<tr><td class="rl">취소율 (%)</td>'
+      + ms.map(function(m){
+          var q = grQty[m], c = grCancel[m];
+          if (q === undefined || !q) return '<td><span class="muted">-</span></td>';
+          return '<td>'+((c||0)/q*100).toFixed(3)+'</td>';
+        }).join('')
+      + '<td><b>'+(totQty? (totCan/totQty*100).toFixed(3) : '-')+'</b></td></tr>');
+    out.push('</tbody></table></div>');
+    out.push('<div class="note">점수는 월평균 취소 건수로 매깁니다 (합계가 아닙니다). 자료가 없는 달은 평균에서 빠집니다.</div>');
+    out.push('</section>');
+
+    /* ============ 2. Inventory Adjust Cost ============ */
+    var ser = invSeries(doc, year);
+    var filled = ser.filter(function(d){ return d.stock !== null; });
+    var invCur = filled.length ? filled[filled.length-1].cumAll : null;
+    var invScore = score('inventoryAdjust', invCur);
+
+    out.push('<section class="pagebreak"><h2>2. Inventory Adjust Cost — 재고조정 금액</h2>');
+    out.push('<div class="badge"><span class="dim">'+year+'</span>'
+      + '<span>목표 <b>'+INV_TARGET+'%</b> <span class="dim">(80점)</span></span><span class="sep">|</span>'
+      + '<span>현재 <b>'+(invCur===null?'-':invCur.toFixed(3))+'%</b></span>'
+      + '<span class="dim">'+filled.length+'개월 누적 ÷ 평균 재고금액</span>'
+      + '<span class="score '+scoreCls(invScore)+'">'+(invScore===null?'-':invScore+'점')+'</span></div>');
+
+    var vMax = Math.max.apply(null, ser.map(function(d){ return d.variance||0; }).concat([1]));
+    var cMax = Math.max.apply(null, ser.map(function(d){ return d.cumAll||0; }).concat([INV_TARGET*1.3]));
+    out.push(chart({
+      bars: ser.map(function(d){ return { v:d.variance, label:d.name }; }),
+      barMax: vMax, barFmt: function(v){ return v >= 10000 ? Math.round(v/10000)+'만' : Math.round(v).toLocaleString('ko-KR'); },
+      line: ser.map(function(d){ return d.cumAll; }),
+      lineMax: cMax, lineFmt: function(v){ return v.toFixed(3)+'%'; },
+      target: INV_TARGET, targetLabel:'목표 '+INV_TARGET+'% (80점)',
+      barName:'월 차이금액 (좌, 원)', lineName:'누적 조정률 (우, %)', barColor:'#c9a227'
+    }));
+
+    out.push('<h3>월별 수치</h3><div class="scroll"><table><thead><tr><th class="rl">항목</th>'
+      + ser.map(function(d){ return '<th>'+d.name+'</th>'; }).join('') + '</tr></thead><tbody>');
+    [
+      ['월말 재고금액 (원)','stock',''],
+      ['Month 차이금액 (원)','variance',''],
+      ['Month 조정률 (%)','ratio','pct'],
+      ['누적 차이금액 (원)','cumVarAmt',''],
+      ['누적 조정률 (%)','cumAll','pct']
+    ].forEach(function(r){
+      out.push('<tr><td class="rl">'+r[0]+'</td>' + ser.map(function(d){
+        var v = d[r[1]];
+        if (v === null || v === undefined) return '<td><span class="muted">-</span></td>';
+        if (r[2] === 'pct') {
+          var cls = v <= INV_TARGET ? 'pos' : 'neg';
+          return '<td class="'+cls+'">'+v.toFixed(4)+'</td>';
+        }
+        return '<td>'+num(v)+'</td>';
+      }).join('') + '</tr>');
+    });
+    out.push('</tbody></table></div>');
+    out.push('<div class="note">누적 조정률 = 그 달까지의 차이금액 합계 ÷ 그 달까지의 <b>평균</b> 재고금액 × 100'
+      + (Number(year) >= CUM_AVG_FROM_YEAR ? '' : ' (이 해는 저장된 분기 누적값을 그대로 씁니다)')
+      + '. 재고금액이 없는 달은 집계에서 빠집니다.</div>');
+    out.push('</section>');
+
+    /* ============ 3. 원인 분해 ============ */
+    out.push('<section class="pagebreak"><h2>3. 재고조정 원인 분해 — 증가 / 손실</h2>');
+
+    out.push('<h3>월별 증가 · 손실</h3><div class="scroll"><table><thead><tr><th class="rl">항목</th>'
+      + ser.map(function(d){ return '<th>'+d.name+'</th>'; }).join('') + '</tr></thead><tbody>');
+    [
+      ['Month 증가','up','pos'],
+      ['Month 손실','down','neg'],
+      ['누적 증가','cumUpAmt','pos'],
+      ['누적 손실','cumDownAmt','neg'],
+      ['절대값 총 누적 금액','cumVarAmt','tot']
+    ].forEach(function(r){
+      out.push('<tr'+(r[2]==='tot'?' class="tot"':'')+'><td class="rl">'+r[0]+'</td>' + ser.map(function(d){
+        var v = d[r[1]];
+        if (v === null || v === undefined) return '<td><span class="muted">-</span></td>';
+        if (!v) return '<td><span class="muted">0</span></td>';
+        return '<td'+(r[2]==='pos'?' class="pos"':r[2]==='neg'?' class="neg"':'')+'>'+num(v)+'</td>';
+      }).join('') + '</tr>');
+    });
+    out.push('</tbody></table></div>');
+    out.push('<div class="note">절대값 총 누적 금액 = 증가와 손실을 상쇄하지 않고 더한 값이며, Inventory Adjust Cost 의 분자입니다.</div>');
+
+    // 사유 전문 — 자르지 않는다
+    var rows = [];
+    ms.forEach(function(m, i){
+      (reasons[m] || []).forEach(function(r){ rows.push({ mi:i+1, m:m, r:r }); });
+    });
+    out.push('<h3>전표 사유 전문 ('+rows.length+'건)</h3>');
+    if (!rows.length) {
+      out.push('<div class="note">'+year+'년에 기록된 재고조정 전표가 없습니다.</div>');
+    } else {
+      out.push('<div class="scroll"><table><thead><tr>'
+        + '<th style="width:38px;">월</th><th style="width:52px;">사유<br>코드</th>'
+        + '<th class="rl">전표 텍스트 (원문 그대로)</th>'
+        + '<th style="width:88px;">증가 (원)</th><th style="width:88px;">손실 (원)</th>'
+        + '<th style="width:92px;">금액 (원)</th><th style="width:44px;">건수</th>'
+        + '<th class="rl" style="width:180px;">자재</th></tr></thead><tbody>');
+      var sUp=0, sDn=0, sAmt=0, sN=0;
+      rows.forEach(function(x){
+        var r = x.r;
+        sUp += r.up||0; sDn += r.down||0; sAmt += r.amt||0; sN += r.n||0;
+        out.push('<tr>'
+          + '<td class="c">'+x.mi+'월</td>'
+          + '<td class="c">'+esc(r.reason||'-')+'</td>'
+          + '<td class="txt">'+esc(r.text||'')+'</td>'
+          + '<td>'+(r.up ? '<span class="pos">'+num(r.up)+'</span>' : '<span class="muted">0</span>')+'</td>'
+          + '<td>'+(r.down ? '<span class="neg">'+num(r.down)+'</span>' : '<span class="muted">0</span>')+'</td>'
+          + '<td><b>'+num(r.amt)+'</b></td>'
+          + '<td class="c">'+(r.n||'-')+'</td>'
+          + '<td class="txt" style="font-size:10.5px;">'+esc((r.mats||[]).join(', '))+'</td></tr>');
+      });
+      out.push('<tr class="tot"><td class="c" colspan="3">합계</td>'
+        + '<td>'+num(sUp)+'</td><td>'+num(sDn)+'</td><td>'+num(sAmt)+'</td>'
+        + '<td class="c">'+sN+'</td><td></td></tr>');
+      out.push('</tbody></table></div>');
+      out.push('<div class="note">금액은 SAP MB51 의 차이금액 절대값 합계입니다. 「자재」는 kpi_auto.json 에 기록된 품번으로, '
+        + '전표 라인이 많은 건은 일부만 남아 있을 수 있습니다 (건수 열이 실제 라인 수).</div>');
+    }
+    out.push('</section>');
+
+    document.getElementById('body').innerHTML = out.join('');
+  }
+
+  // ── 불러오기 ───────────────────────────────────────────────
+  var DOC = null;
+
+  function fillYears(doc){
+    var ys = {};
+    ['grQty','grCancel','variance','stock'].forEach(function(k){
+      Object.keys(doc[k] || {}).forEach(function(m){ ys[m.slice(0,4)] = 1; });
+    });
+    var list = Object.keys(ys).sort().reverse();
+    var sel = document.getElementById('yearSel');
+    sel.innerHTML = list.map(function(y){ return '<option value="'+y+'">'+y+'년</option>'; }).join('');
+    var now = String(new Date().getFullYear());
+    sel.value = list.indexOf(now) >= 0 ? now : list[0];
+    return sel.value;
+  }
+
+  function load(force){
+    document.getElementById('meta').textContent = '불러오는 중…';
+    var url = (force ? GH : GH) + '?t=' + Date.now();
+    fetch(url)
+      .then(function(r){ if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .catch(function(){ return fetch(LOCAL + '?t=' + Date.now()).then(function(r){ return r.json(); }); })
+      .then(function(doc){
+        DOC = doc;
+        document.getElementById('meta').innerHTML =
+          '기준 <b>' + esc(doc.updated || '-') + '</b> &nbsp;·&nbsp; 출처 ' + esc(doc.source || 'kpi_auto.json')
+          + '<br>해석이나 코멘트 없이 저장된 숫자만 싣습니다. 인쇄 버튼으로 PDF 저장하세요.';
+        var y = fillYears(doc);
+        render(doc, y);
+      })
+      .catch(function(e){
+        document.getElementById('meta').textContent = '불러오기 실패';
+        document.getElementById('body').innerHTML =
+          '<div class="err">kpi_auto.json 을 읽지 못했습니다 — ' + esc(e.message) + '<br>'
+          + '인터넷이 끊겼거나 저장소에 접근할 수 없는 상태입니다. 「새로 받기」를 눌러 다시 시도하세요.</div>';
+      });
+  }
+
+  document.getElementById('yearSel').addEventListener('change', function(){
+    if (DOC) render(DOC, this.value);
+  });
+  document.getElementById('reload').addEventListener('click', function(){ load(true); });
+  document.getElementById('print').addEventListener('click', function(){ window.print(); });
+
+  load(false);
+})();
+</script>
+</body>
+</html>
