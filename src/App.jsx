@@ -6208,6 +6208,23 @@ export default function PBKWarehouseSystem() {
     return 10; // 최저 점수
   };
 
+  // 차트 머리에 붙는 '목표 / 현재 / 점수' 뱃지. 세 KPI 가 같은 모양으로 보이게 한 벌로 둔다.
+  // cur 에는 반드시 점수를 낸 그 값을 넣는다 — 다른 집계를 적으면 숫자와 점수가 따로 논다.
+  const kpiTargetBadge = (target, cur, score, unit, basis) => (
+    <span className="flex items-center gap-1.5 px-2 py-0.5 rounded border border-gray-200 bg-gray-50 text-gray-600 font-medium">
+      <span className="text-gray-400">{kpiSelectedYear}</span>
+      <span>목표 <b className="text-gray-800">{target}{unit}</b> <span className="text-gray-400 font-normal">(80점)</span></span>
+      <span className="text-gray-300">|</span>
+      <span>현재 <b className="text-gray-800">{cur === null || cur === undefined ? '-' : cur}{unit}</b></span>
+      {basis && <span className="text-gray-400 font-normal">{basis}</span>}
+      <span className={`px-1.5 rounded text-white font-bold ${
+        score === null || score === undefined ? 'bg-gray-300'
+          : score >= 80 ? 'bg-emerald-500' : score >= 60 ? 'bg-amber-500' : 'bg-red-500'}`}>
+        {score === null || score === undefined ? '-' : `${score}점`}
+      </span>
+    </span>
+  );
+
   // ========== 상태별 색상 정의 (일관성) ==========
   const STATUS_COLORS = {
     danger: { bg: 'bg-red-100', text: 'text-red-700', border: 'border-red-500', badge: 'bg-red-500' },
@@ -20136,9 +20153,9 @@ ${lines}
                             <div className="flex items-center gap-4 text-xs">
                               <span className="flex items-center gap-1 text-gray-400"><span className="inline-block w-3 h-3 rounded bg-blue-400 opacity-70"></span>막대 = GR Qty</span>
                               <span className="flex items-center gap-1 text-gray-400"><span className="inline-block w-4 border-t-2 border-violet-500"></span>꺾은선 = 누적 취소율(%)</span>
-                              <span className={`px-2 py-0.5 rounded font-medium ${totalCancel <= 2 ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-600'}`}>
-                                {selectedYear} Target: 2건 | Actual: {totalCancel}건
-                              </span>
+                              {/* 점수는 월평균 건수 기준이다. 연 누적은 참고로만 적는다. */}
+                              {kpiTargetBadge(2, grCancelAvg === null ? null : grCancelAvg.toFixed(1),
+                                              grCancelScore, '건/월', `연 누적 ${totalCancel}건`)}
                             </div>
                           </div>
                           {/* 요약 뱃지 */}
@@ -20335,11 +20352,8 @@ ${lines}
                               <span className="flex items-center gap-1 text-gray-400">
                                 <span className="inline-block w-4 border-t-2 border-amber-500"></span>Adjust cost (Cum.)
                               </span>
-                              <span className={`px-2 py-0.5 rounded font-medium ${
-                                latestCumVal !== null && latestCumVal <= TARGET ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700'
-                              }`}>
-                                {selectedYear} Target: {TARGET}% (80점)
-                              </span>
+                              {kpiTargetBadge(TARGET, invAdjustAvg === null ? null : invAdjustAvg.toFixed(3),
+                                              invAdjustScore, '%', `${invFilled.length}개월 누적`)}
                             </div>
                           </div>
                           {/* 기준을 바꿨으면 화면에 적어둬야 한다. 안 그러면 2025 는 0.010%,
@@ -20938,6 +20952,9 @@ ${lines}
                             <div className="flex items-center gap-4 text-xs text-gray-400">
                               <span className="flex items-center gap-1"><span className="inline-block w-3 h-3 rounded bg-indigo-400 opacity-70"></span>막대 = Order 건수</span>
                               <span className="flex items-center gap-1"><span className="inline-block w-4 border-t-2 border-red-500"></span>꺾은선 = L/T(일)</span>
+                              {/* 차트는 고른 구분을 보여주지만 점수는 Total 기준이다 — 그래서 적어 둔다 */}
+                              {kpiTargetBadge(3, kittingLTAvg === null ? null : kittingLTAvg.toFixed(1),
+                                              kittingLTScore, '일', 'Total 기준')}
                               {!hasData && <span className="text-gray-400">Kitting L/T 탭 완료 건부터 집계</span>}
                             </div>
                           </div>
