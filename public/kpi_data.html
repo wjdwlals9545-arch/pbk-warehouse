@@ -78,11 +78,12 @@
   .mt{margin-bottom:6px;}
   .mt td,.mt th{font-size:10px;padding:3px 2px;}
   .mt .rl{width:118px;font-size:10.5px;}
-  /* 사유 표 — 윗줄은 숫자, 아랫줄은 자재·메모. 두 줄이 한 건이다 */
-  .rsn td,.rsn th{font-size:10.5px;}
-  .rsn .r1 td{border-bottom:none;}
-  .rsn .r2 td{border-top:none;font-size:10px;color:#444;padding-top:1px;}
-  .rsn .r2 .k{display:inline-block;min-width:26px;color:#999;font-size:9px;}
+  /* 사유 표 — 대시보드와 같은 한 줄 9칸 */
+  .rsn{min-width:960px;}
+  .rsn td,.rsn th{font-size:11px;vertical-align:middle;}
+  .rsn td.mat{font-size:10px;color:#6b7280;}
+  .rsn td.note{font-size:10px;color:#444;}
+  .rsn .tot2 td{background:#f5f1fb;font-weight:700;color:#5b21b6;}
 
   svg{display:block;max-width:100%;height:auto;}
   /* 대시보드 GR Cancel 차트 위의 요약 뱃지와 같은 모양 */
@@ -766,40 +767,39 @@
       out.push('<div class="note">⚠️ 재고조사 외에 사유가 비어 있는 건이 '+blankOther+'건 있습니다.</div>');
     }
 
-    out.push('<h3>전표 사유 전문 ('+rows.length+'건)</h3>');
-    out.push('<table class="rsn"><thead><tr>'
-      + '<th style="width:30px;">월</th><th style="width:40px;">사유<br>코드</th>'
-      + '<th style="width:62px;">구분</th>'
-      + '<th class="rl">사유 (MB51 Text · 원문 그대로)</th>'
-      + '<th style="width:74px;">증가 (원)</th><th style="width:74px;">감소 (원)</th>'
-      + '<th style="width:78px;">금액 (원)</th><th style="width:34px;">건수</th>'
+    out.push('<h3>전표 사유 (MB51 Text) — '+rows.length+'건</h3>');
+    out.push('<div class="scroll"><table class="rsn"><thead><tr>'
+      + '<th style="width:34px;">월</th>'
+      + '<th class="rl">사유 (Text · 원문 그대로)</th>'
+      + '<th style="width:44px;">사유<br>코드</th>'
+      + '<th style="width:66px;">구분</th>'
+      + '<th style="width:82px;">증가</th><th style="width:82px;">감소</th>'
+      + '<th style="width:38px;">건수</th>'
+      + '<th class="rl" style="width:150px;">자재</th>'
+      + '<th class="rl" style="width:240px;">메모</th>'
       + '</tr></thead><tbody>');
-    var sUp=0, sDn=0, sAmt=0, sN=0;
+    var sUp=0, sDn=0, sN=0;
     rows.forEach(function(x){
       var r = x.r, def = ADJ_KIND_MAP[x.kind.id];
-      sUp += r.up||0; sDn += r.down||0; sAmt += r.amt||0; sN += r.n||0;
-      out.push('<tr class="r1">'
+      sUp += r.up||0; sDn += r.down||0; sN += r.n||0;
+      out.push('<tr>'
         + '<td class="c">'+x.mi+'월</td>'
-        + '<td class="c">'+esc(r.reason||'-')+'</td>'
-        + '<td class="c" style="font-size:10px;'+(def ? 'color:'+def.color+';background:'+def.bg+';font-weight:700;' : 'color:#aaa;')+'">'
-          + esc(def ? def.label : '미지정') + '</td>'
         + '<td class="txt">'+esc(r.text||'')+'</td>'
-        + '<td>'+(r.up ? '<span class="pos">'+num(r.up)+'</span>' : '<span class="muted">0</span>')+'</td>'
-        + '<td>'+(r.down ? '<span class="neg">'+num(r.down)+'</span>' : '<span class="muted">0</span>')+'</td>'
-        + '<td><b>'+num(r.amt)+'</b></td>'
-        + '<td class="c">'+(r.n||'-')+'</td></tr>');
-      // 자재·메모는 길이가 제각각이라 칸을 잡아 두면 다른 숫자까지 밀어낸다 — 아랫줄로 뺀다
-      out.push('<tr class="r2"><td></td><td></td><td></td><td class="txt" colspan="5">'
-        + '<span class="k">자재</span> ' + (r.mats && r.mats.length ? esc(r.mats.join(', ')) : '<span class="muted">-</span>')
-        + '<br><span class="k">메모</span> ' + (x.note ? esc(x.note) : '<span class="muted">-</span>')
-        + '</td></tr>');
+        + '<td class="c" style="color:#9ca3af;">'+esc(r.reason||'-')+'</td>'
+        + '<td class="c" style="font-size:10.5px;'+(def ? 'color:'+def.color+';background:'+def.bg+';font-weight:700;' : 'color:#aaa;')+'">'
+          + esc(def ? def.label : '미지정') + '</td>'
+        + '<td>'+(r.up ? '<span class="pos">'+num(r.up)+'</span>' : '<span class="muted">-</span>')+'</td>'
+        + '<td>'+(r.down ? '<span class="neg">'+num(r.down)+'</span>' : '<span class="muted">-</span>')+'</td>'
+        + '<td class="c">'+(r.n||'-')+'</td>'
+        + '<td class="txt mat">'+esc((r.mats||[]).join(', '))+'</td>'
+        + '<td class="txt note">'+esc(x.note)+'</td></tr>');
     });
     out.push('<tr class="tot"><td class="c" colspan="4">'+year+'년 합계</td>'
-      + '<td>'+num(sUp)+'</td><td>'+num(sDn)+'</td><td>'+num(sAmt)+'</td>'
-      + '<td class="c">'+sN+'</td></tr>');
-    out.push('<tr class="tot"><td class="c" colspan="4">증가 + 감소 (차이금액 합계 · 상쇄하지 않음)</td>'
-      + '<td colspan="4">'+num(sUp+sDn)+'원</td></tr>');
-    out.push('</tbody></table>');
+      + '<td>'+num(sUp)+'</td><td>'+num(sDn)+'</td>'
+      + '<td class="c">'+sN+'</td><td colspan="2"></td></tr>');
+    out.push('<tr class="tot2"><td class="c" colspan="4">증가 + 감소 (차이금액 합계 · 상쇄하지 않음)</td>'
+      + '<td colspan="2">'+num(sUp+sDn)+'원</td><td colspan="3"></td></tr>');
+    out.push('</tbody></table></div>');
     out.push('<div class="note">「메모」와 「구분」은 대시보드 KPI 탭에서 손으로 적은 내용입니다 (dashboard_state.json). '
       + '「자재」는 kpi_auto.json 에 기록된 품번으로, 전표 라인이 많은 건은 일부만 남아 있을 수 있습니다 — 실제 라인 수는 「건수」 열입니다.</div>');
     out.push('</section>');
